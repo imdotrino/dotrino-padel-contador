@@ -43,9 +43,6 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDevelopmentRegion: es
         CFBundleLocalizations: [es, en]
-        # dotrino-native trae el emparejar cerca (Bluetooth y red local): Apple exige el motivo aunque no se use.
-        NSBluetoothAlwaysUsageDescription: "Para encontrar tu bóveda cerca al emparejar, sin escanear ningún código."
-        NSLocalNetworkUsageDescription: "Para encontrar tu bóveda en tu red al emparejar, sin escanear ningún código."
         UILaunchScreen:
           UIColorName: ""
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
