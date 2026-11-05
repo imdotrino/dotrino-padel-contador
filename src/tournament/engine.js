@@ -18,6 +18,29 @@
 // cambios solo cuentan para las rondas que se generen después. Es lo que pidió el
 // dueño: editar en cualquier momento sin alterar el orden ni los resultados.
 
+/** @typedef {import('../types').Settings} Settings */
+/** @typedef {import('../types').StoredSettings} StoredSettings */
+/** @typedef {import('../types').Tournament} Tournament */
+/** @typedef {import('../types').StoredTournament} StoredTournament */
+/** @typedef {import('../types').Player} Player */
+/** @typedef {import('../types').Team} Team */
+/** @typedef {import('../types').Match} Match */
+/** @typedef {import('../types').ScoredMatch} ScoredMatch */
+/** @typedef {import('../types').SetMatch} SetMatch */
+/** @typedef {import('../types').Round} Round */
+/** @typedef {import('../types').Ruleset} Ruleset */
+/** @typedef {import('../types').ScoreKind} ScoreKind */
+/** @typedef {import('../types').StandingRow} StandingRow */
+/** @typedef {import('../types').ClockView} ClockView */
+/**
+ * Lo mínimo de un torneo que miran las consultas: sus reglas y su gente (las reglas de un
+ * formulario se miden contra un torneo así).
+ * @typedef {Pick<Tournament, 'settings' | 'players' | 'teams' | 'rounds'>} TourLike
+ */
+/** Lo que ya pasó en un torneo (ver `history`). @typedef {{ appearances: Map<string, number>, rests: Map<string, number>, lastPlayed: Map<string, number>, partners: Map<string, number>, opponents: Map<string, number> }} History */
+/** Un partido por armar: los dos lados y, con parejas fijas, las parejas. @typedef {{ a: string[], b: string[], teams: string[] | null }} Group */
+/** @typedef {() => number} Rng */
+
 export const MIN_PLAYERS = 4 // parejas que rotan: una cancha necesita cuatro
 export const MIN_TEAMS = 3 // parejas fijas: con dos no hay torneo, hay un partido
 
@@ -29,11 +52,13 @@ const PAIRINGS = ['random', 'ranked']
 const LIMITS = ['perPlayer', 'rounds', 'matches', 'everyone']
 const MATCH_ENDS = ['time', 'games']
 const COURTS_MODES = ['auto', 'fixed']
+/** @type {ScoreKind[]} */
 export const SCORE_KINDS = ['games', 'sets', 'match']
 const MINUTE = 60000
 
 // Ajustes de un torneo nuevo. Es una función y no un objeto porque `scoring` va anidado:
 // un objeto compartido se modificaría en todos los torneos a la vez.
+/** @returns {Settings} */
 export function defaultSettings () {
   return {
     partners: 'rotating',
@@ -67,10 +92,17 @@ const PARTNER_WEIGHT = 100
 const RESTARTS = 24
 
 const newId = () => crypto.randomUUID()
+/** @param {string} x @param {string} y */
 const key = (x, y) => (x < y ? x + '|' + y : y + '|' + x)
+/** @param {Map<string, number>} map @param {string} k */
 const bump = (map, k) => map.set(k, (map.get(k) || 0) + 1)
+/** @param {Map<string, number>} map @param {string} k */
 const count = (map, k) => map.get(k) || 0
 
+/**
+ * Lanza si las reglas no valen (modo desconocido, número fuera de rango, reglas que chocan).
+ * @param {Settings} s
+ */
 export function checkSettings (s) {
   if (!PARTNERS.includes(s.partners)) throw new Error(`unknown partners mode: ${s.partners}`)
   if (!PAIRINGS.includes(s.pairing)) throw new Error(`unknown pairing mode: ${s.pairing}`)
@@ -95,6 +127,10 @@ export function checkSettings (s) {
 // Reglas que no se combinan, por la clave de cada regla que choca. «Por puntaje» empareja
 // por la tabla (1.º+4.º contra 2.º+3.º), así que los de arriba y los de abajo casi no se
 // cruzan: con «todos contra todos» / «con todos» el torneo no terminaría.
+/**
+ * @param {Settings} s
+ * @returns {string[]} las claves de las reglas que chocan
+ */
 export function settingsConflicts (s) {
   return s.pairing === 'ranked' && s.limitType === 'everyone' ? ['pairing', 'limit'] : []
 }
@@ -104,6 +140,7 @@ export function settingsConflicts (s) {
 // La regla de fábrica: una sola, «Default» (el nombre va tal cual en los dos idiomas). Los
 // sets del usuario viven en el store. Función y no constante: cada llamada da objetos
 // nuevos, que nadie puede modificar por error.
+/** @returns {Ruleset[]} */
 export function builtinRulesets () {
   return [{ id: 'builtin-default', builtin: true, name: 'Default', settings: defaultSettings() }]
 }
@@ -112,6 +149,11 @@ export function builtinRulesets () {
 // hora local: hoy desde las 0:00, la semana desde el lunes, el mes desde el día 1.
 export const HISTORY_PERIODS = ['all', 'month', 'week', 'today']
 
+/**
+ * @param {string} period uno de `HISTORY_PERIODS`
+ * @param {number} [now]
+ * @returns {number} el instante en que empieza
+ */
 export function periodStart (period, now = Date.now()) {
   if (period === 'all') return -Infinity
   const day = new Date(now)
@@ -123,6 +165,10 @@ export function periodStart (period, now = Date.now()) {
 }
 
 // rulesetId: de qué set salieron las reglas (null si no salieron de ninguno).
+/**
+ * @param {{ name?: string, settings?: Partial<Settings>, players?: Player[], teams?: Team[], rulesetId?: string | null }} [opts]
+ * @returns {Tournament}
+ */
 export function createTournament ({ name = '', settings = {}, players = [], teams = [], rulesetId = null } = {}) {
   const now = Date.now()
   return {
@@ -138,12 +184,23 @@ export function createTournament ({ name = '', settings = {}, players = [], team
   }
 }
 
+/**
+ * @param {Tournament} t
+ * @param {string} name
+ * @returns {Player}
+ */
 export function addPlayer (t, name) {
   const p = { id: newId(), name, active: true }
   t.players.push(p)
   return p
 }
 
+/**
+ * @param {Tournament} t
+ * @param {string} nameA
+ * @param {string} nameB
+ * @returns {Team}
+ */
 export function addTeam (t, nameA, nameB) {
   const a = addPlayer(t, nameA)
   const b = addPlayer(t, nameB)
@@ -154,44 +211,74 @@ export function addTeam (t, nameA, nameB) {
 
 // ---------- consultas ----------
 
+/** @param {Pick<TourLike, 'settings'>} t */
 export const isFixed = t => t.settings.partners === 'fixed'
+/** @param {Pick<TourLike, 'settings'>} t */
 export const slotsPerMatch = t => (isFixed(t) ? 2 : 4)
+/** @param {Pick<TourLike, 'settings'>} t */
 export const minUnits = t => (isFixed(t) ? MIN_TEAMS : MIN_PLAYERS)
 
+/**
+ * Los ids de las unidades que juegan: jugadores, o parejas si son fijas.
+ * @param {TourLike} t
+ * @returns {string[]}
+ */
 export function activeUnits (t) {
   return (isFixed(t) ? t.teams : t.players).filter(u => u.active).map(u => u.id)
 }
 
 // Canchas que caben: cuatro jugadores por cancha (dos parejas si son fijas).
+/** @param {TourLike} t */
 export const maxCourts = t => Math.floor(activeUnits(t).length / slotsPerMatch(t))
 
 // Las canchas que salen, y pueden ser cero si no se llena ninguna. En «auto», las que caben
 // (jugadores/4, parejas/2): más jugadores, más canchas. En «fixed», las que tiene el club
 // (`settings.courts`), nunca más de las que caben; si faltan jugadores se usan menos, y si
 // vuelven, vuelven a caber.
+/** @param {TourLike} t */
 const courtsFor = t => (t.settings.courtsMode === 'auto' ? maxCourts(t) : Math.min(t.settings.courts, maxCourts(t)))
 
 // Las canchas que se usan al armar una ronda: las que salen, y al menos una.
+/** @param {TourLike} t */
 export const courtsInUse = t => Math.max(1, courtsFor(t))
 
+/**
+ * @param {Match} m
+ * @returns {m is ScoredMatch}
+ */
 export const hasScore = m =>
   m.score != null && Number.isInteger(m.score.a) && Number.isInteger(m.score.b)
 
+/**
+ * @param {Match} m
+ * @returns {m is SetMatch}
+ */
 export const hasSets = m =>
   m.sets != null && Number.isInteger(m.sets.a) && Number.isInteger(m.sets.b)
 
 // Quién ganó: mandan los sets si están y no empatan; si no, los juegos. null sin
 // resultado de juegos (sin juegos no hay partido jugado).
+/**
+ * @param {Match} m
+ * @returns {'a' | 'b' | 'draw' | null}
+ */
 export function outcome (m) {
   if (!hasScore(m)) return null
   const [x, y] = hasSets(m) && m.sets.a !== m.sets.b ? [m.sets.a, m.sets.b] : [m.score.a, m.score.b]
   return x === y ? 'draw' : (x > y ? 'a' : 'b')
 }
 
+/** @param {Pick<TourLike, 'rounds'>} t */
 export const hasResults = t => t.rounds.some(r => r.matches.some(hasScore))
 
+/** @param {Pick<TourLike, 'rounds'>} t */
 export const countMatches = t => t.rounds.reduce((n, r) => n + r.matches.length, 0)
 
+/**
+ * @param {Pick<TourLike, 'rounds'>} t
+ * @param {string} matchId
+ * @returns {Match | null}
+ */
 export function findMatch (t, matchId) {
   for (const r of t.rounds) {
     const m = r.matches.find(x => x.id === matchId)
@@ -200,13 +287,20 @@ export function findMatch (t, matchId) {
   return null
 }
 
+/** @param {Pick<TourLike, 'rounds'>} t @param {string} pid */
 export const playerScheduled = (t, pid) =>
   t.rounds.some(r => r.matches.some(m => m.a.includes(pid) || m.b.includes(pid)))
 
+/** @param {Pick<TourLike, 'rounds'>} t @param {string} tid */
 export const teamScheduled = (t, tid) =>
   t.rounds.some(r => r.matches.some(m => m.teams && m.teams.includes(tid)))
 
 // Lados de un partido expresados en unidades del modo vigente.
+/**
+ * @param {Match} m
+ * @param {boolean} fixed
+ * @returns {[string[], string[]]}
+ */
 function unitSides (m, fixed) {
   if (!fixed) return [m.a, m.b]
   if (!m.teams) throw new Error(`match ${m.id} has no teams but the tournament uses fixed pairs`)
@@ -217,6 +311,10 @@ function unitSides (m, fixed) {
 // vez, y cuántas veces coincidieron dos jugadores (o parejas) como compañeros o rivales.
 // Cuenta los partidos PROGRAMADOS, con o sin resultado: la ronda que ya se anunció se
 // va a jugar.
+/**
+ * @param {TourLike} t
+ * @returns {History}
+ */
 function history (t) {
   const fixed = isFixed(t)
   const h = { appearances: new Map(), rests: new Map(), lastPlayed: new Map(), partners: new Map(), opponents: new Map() }
@@ -236,10 +334,15 @@ function history (t) {
   return h
 }
 
+/** @param {TourLike} t */
 export function appearances (t) {
   return history(t).appearances
 }
 
+/**
+ * @param {TourLike} t
+ * @param {History} [h]
+ */
 export function limitReached (t, h = history(t)) {
   const { limitType, limitValue } = t.settings
   if (limitType === 'rounds') return t.rounds.length >= limitValue
@@ -254,9 +357,15 @@ export function limitReached (t, h = history(t)) {
 
 // Para 'everyone': los pares de unidades activas que todavía no coincidieron. Si las
 // parejas rotan, coincidir es haber jugado JUNTOS; si son fijas, haberse ENFRENTADO.
+/**
+ * @param {TourLike} t
+ * @param {History} h
+ * @returns {Array<[string, string]>}
+ */
 function pendingPairs (t, h) {
   const units = activeUnits(t)
   const met = isFixed(t) ? h.opponents : h.partners
+  /** @type {Array<[string, string]>} */
   const out = []
   for (let i = 0; i < units.length; i++) {
     for (let j = i + 1; j < units.length; j++) {
@@ -268,18 +377,24 @@ function pendingPairs (t, h) {
 
 // Partidos que le tocan a cada uno con 'everyone' y las unidades de ahora: uno por cada
 // otro jugador (o pareja). null si no hay con quién.
+/** @param {TourLike} t */
 export function everyoneMatchesEach (t) {
   const n = activeUnits(t).length
   return n >= 2 ? n - 1 : null
 }
 
 // Por qué no se puede generar otra ronda, o null si se puede.
+/**
+ * @param {TourLike} t
+ * @returns {'players' | 'finished' | null}
+ */
 export function nextRoundBlocker (t) {
   if (activeUnits(t).length < minUnits(t)) return 'players'
   if (limitReached(t)) return 'finished'
   return null
 }
 
+/** @param {TourLike} t */
 export function status (t) {
   const scheduled = countMatches(t)
   const scored = t.rounds.reduce((n, r) => n + r.matches.filter(hasScore).length, 0)
@@ -290,6 +405,10 @@ export function status (t) {
 // Cuántos partidos y rondas tendrá el torneo con la configuración y los jugadores de
 // ahora. Exacto por rondas o partidos totales; aproximado por jugador, porque cuando
 // los que faltan no llenan una cancha alguien juega uno de más para completarla.
+/**
+ * @param {TourLike} t
+ * @returns {{ matches: number, rounds: number, exact: boolean } | null}
+ */
 export function estimate (t) {
   const units = activeUnits(t)
   const slots = slotsPerMatch(t)
@@ -318,13 +437,24 @@ export function estimate (t) {
 
 // ---------- clasificación ----------
 
+/**
+ * @param {TourLike} t
+ * @returns {StandingRow[]}
+ */
 export function standings (t) {
   checkSettings(t.settings)
   const fixed = isFixed(t)
+  /** @type {Map<string, StandingRow>} */
   const rows = new Map((fixed ? t.teams : t.players).map(u => [u.id, {
     id: u.id, active: u.active, played: 0, won: 0, drawn: 0, lost: 0,
     setsFor: 0, setsAgainst: 0, gamesFor: 0, gamesAgainst: 0, points: 0
   }]))
+  /**
+   * @param {string[]} side
+   * @param {'won' | 'drawn' | 'lost'} result
+   * @param {[number, number]} games
+   * @param {[number, number]} sets
+   */
   const tally = (side, result, games, sets) => {
     for (const u of side) {
       const row = rows.get(u)
@@ -343,6 +473,7 @@ export function standings (t) {
       const [sa, sb] = unitSides(m, fixed)
       const o = outcome(m)
       // Sin sets anotados, cada lado ganó cero sets: es lo que pasó en el marcador.
+      /** @type {[number, number]} */
       const sets = hasSets(m) ? [m.sets.a, m.sets.b] : [0, 0]
       tally(sa, o === 'a' ? 'won' : o === 'b' ? 'lost' : 'drawn', [m.score.a, m.score.b], sets)
       tally(sb, o === 'b' ? 'won' : o === 'a' ? 'lost' : 'drawn', [m.score.b, m.score.a], [sets[1], sets[0]])
@@ -354,7 +485,9 @@ export function standings (t) {
       (sc.sets.on ? row.setsFor * sc.sets.points : 0) +
       (sc.match.on ? row.won * sc.match.points : 0)
   }
+  /** @param {StandingRow} x */
   const setDiff = x => x.setsFor - x.setsAgainst
+  /** @param {StandingRow} x */
   const gameDiff = x => x.gamesFor - x.gamesAgainst
   return [...rows.values()].sort((x, y) =>
     y.points - x.points || y.won - x.won || setDiff(y) - setDiff(x) || gameDiff(y) - gameDiff(x) || y.gamesFor - x.gamesFor)
@@ -362,6 +495,12 @@ export function standings (t) {
 
 // ---------- generación de rondas ----------
 
+/**
+ * @template T
+ * @param {T[]} items
+ * @param {Rng} rng
+ * @returns {T[]}
+ */
 function shuffle (items, rng) {
   const a = items.slice()
   for (let i = a.length - 1; i > 0; i--) {
@@ -371,8 +510,10 @@ function shuffle (items, rng) {
   return a
 }
 
+/** @param {unknown[]} a @param {number} i @param {number} j */
 const swap = (a, i, j) => { [a[i], a[j]] = [a[j], a[i]] }
 
+/** @param {string[]} arr @param {History} h */
 function rotatingCost (arr, h) {
   let c = 0
   for (let i = 0; i < arr.length; i += 4) {
@@ -388,6 +529,7 @@ function rotatingCost (arr, h) {
   return c
 }
 
+/** @param {string[]} arr @param {History} h */
 function teamCost (arr, h) {
   let c = 0
   for (let i = 0; i < arr.length; i += 2) {
@@ -399,7 +541,15 @@ function teamCost (arr, h) {
 
 // Busca el reparto que menos repite: varios arranques al azar y, en cada uno,
 // intercambios de dos posiciones mientras el coste baje.
+/**
+ * @template T
+ * @param {T[]} items
+ * @param {(arr: T[]) => number} cost
+ * @param {Rng} rng
+ * @returns {T[]}
+ */
 function bestArrangement (items, cost, rng) {
+  /** @type {T[] | null} */
   let best = null
   let bestCost = Infinity
   for (let r = 0; r < RESTARTS && bestCost > 0; r++) {
@@ -418,18 +568,29 @@ function bestArrangement (items, cost, rng) {
     }
     if (c < bestCost) { best = arr.slice(); bestCost = c }
   }
+  // RESTARTS > 0 y el primer coste siempre baja de Infinity: siempre hay uno.
+  if (!best) throw new Error('no arrangement found')
   return best
 }
 
+/** @param {TourLike} t @param {string[]} ids */
 function byStanding (t, ids) {
   const rank = new Map(standings(t).map((row, i) => [row.id, i]))
-  return ids.slice().sort((x, y) => rank.get(x) - rank.get(y))
+  /** @param {string} id */
+  const at = id => {
+    const r = rank.get(id)
+    if (r === undefined) throw new Error(`unit ${id} is not in the standings`)
+    return r
+  }
+  return ids.slice().sort((x, y) => at(x) - at(y))
 }
 
 // Por puntaje, parejas que rotan: de cuatro en cuatro según la tabla, y en cada
 // cancha 1.º+4.º contra 2.º+3.º. Si esa pareja ya jugó junta, la opción que menos repita.
+/** @param {TourLike} t @param {string[]} playing @param {History} h */
 function rankedPlayers (t, playing, h) {
   const order = byStanding(t, playing)
+  /** @type {string[]} */
   const out = []
   for (let i = 0; i < order.length; i += 4) {
     const [p1, p2, p3, p4] = order.slice(i, i + 4)
@@ -447,6 +608,7 @@ function rankedPlayers (t, playing, h) {
 
 // Por puntaje, parejas fijas: 1.º contra 2.º, 3.º contra 4.º… Si ya se enfrentaron y
 // cambiar al rival por el siguiente de la tabla repite menos, se cambia.
+/** @param {TourLike} t @param {string[]} playing @param {History} h */
 function rankedTeams (t, playing, h) {
   const order = byStanding(t, playing)
   for (let i = 0; i + 3 < order.length; i += 2) {
@@ -460,6 +622,11 @@ function rankedTeams (t, playing, h) {
 // Genera la ronda siguiente sin tocar las anteriores, o null si no toca otra.
 // Juegan primero los que menos partidos llevan (y, a igualdad, los que más
 // descansaron y los que hace más que no juegan); el resto descansa.
+/**
+ * @param {TourLike} t
+ * @param {Rng} [rng]
+ * @returns {Round | null}
+ */
 export function generateRound (t, rng = Math.random) {
   checkSettings(t.settings)
   if (nextRoundBlocker(t)) return null
@@ -485,10 +652,11 @@ export function generateRound (t, rng = Math.random) {
   // La primera ronda por puntaje no tiene puntaje del que partir: va al azar.
   const ranked = t.settings.pairing === 'ranked' && hasResults(t)
 
+  /** @type {Group[]} */
   let groups
   if (isFixed(t)) {
     const arr = ranked ? rankedTeams(t, playing, h) : bestArrangement(playing, a => teamCost(a, h), rng)
-    const team = id => t.teams.find(x => x.id === id)
+    const team = teamOf(t)
     groups = []
     for (let i = 0; i < arr.length; i += 2) {
       groups.push({ a: team(arr[i]).players.slice(), b: team(arr[i + 1]).players.slice(), teams: [arr[i], arr[i + 1]] })
@@ -503,6 +671,11 @@ export function generateRound (t, rng = Math.random) {
   return makeRound(groups, rest)
 }
 
+/**
+ * @param {Group[]} groups
+ * @param {string[]} rest
+ * @returns {Round}
+ */
 function makeRound (groups, rest) {
   return {
     id: newId(),
@@ -523,19 +696,36 @@ const PLAN_EXTRA_ROUNDS = 2 // rondas de más que se prueban antes de rendirse
 //
 // La poda que lo hace posible: nadie cubre más de un par por ronda, así que quien tiene
 // tantos pendientes como rondas quedan juega esta sí o sí, y quien tiene más ya no llega.
+/**
+ * @param {string[]} units
+ * @param {Array<[string, string]>} pending
+ * @param {number} cap
+ * @param {Rng} rng
+ * @returns {Array<[string, string]>}
+ */
 function planFirstRound (units, pending, cap, rng) {
+  /** @type {Map<string, Set<string>>} */
   const adj = new Map(units.map(u => [u, new Set()]))
-  for (const [x, y] of pending) { adj.get(x).add(y); adj.get(y).add(x) }
-  const degree = u => adj.get(u).size
+  const nb = neighbours(adj)
+  for (const [x, y] of pending) { nb(x).add(y); nb(y).add(x) }
+  /** @param {string} u */
+  const degree = u => nb(u).size
   let edgesLeft = pending.length
   let budget = PLAN_BUDGET
 
+  /**
+   * @param {number} rounds
+   * @param {Set<string>} used
+   * @param {Array<[string, string]>} chosen
+   * @returns {Array<[string, string]> | null}
+   */
   function fill (rounds, used, chosen) {
     if (--budget < 0) return null
+    /** @param {string} u */
     const free = u => !used.has(u)
     if (units.some(u => free(u) && degree(u) > rounds)) return null
     const mustPlay = units.filter(u => free(u) && degree(u) === rounds)
-    const open = units.filter(u => free(u) && [...adj.get(u)].some(free))
+    const open = units.filter(u => free(u) && [...nb(u)].some(free))
     if (chosen.length === cap || !open.length) {
       if (mustPlay.length) return null
       if (edgesLeft === 0) return chosen.slice()
@@ -544,13 +734,13 @@ function planFirstRound (units, pending, cap, rng) {
     }
     // El más apretado primero: alguien que tiene que jugar, o el de más pendientes.
     const v = shuffle(mustPlay.length ? mustPlay : open, rng).reduce((a, b) => (degree(b) > degree(a) ? b : a))
-    const partners = shuffle([...adj.get(v)].filter(free), rng).sort((a, b) => degree(b) - degree(a))
+    const partners = shuffle([...nb(v)].filter(free), rng).sort((a, b) => degree(b) - degree(a))
     for (const w of partners) {
-      adj.get(v).delete(w); adj.get(w).delete(v); edgesLeft--
+      nb(v).delete(w); nb(w).delete(v); edgesLeft--
       used.add(v); used.add(w); chosen.push([v, w])
       const res = fill(rounds, used, chosen)
       chosen.pop(); used.delete(v); used.delete(w)
-      adj.get(v).add(w); adj.get(w).add(v); edgesLeft++
+      nb(v).add(w); nb(w).add(v); edgesLeft++
       if (res) return res
       if (budget < 0) return null
     }
@@ -572,21 +762,34 @@ function planFirstRound (units, pending, cap, rng) {
 
 // Sin plan a tiempo: los pares de la ronda a lo voraz, empezando por quien más pendientes
 // tiene. El torneo termina igual (cada ronda cubre al menos un par), con alguna ronda de más.
+/**
+ * @param {string[]} units
+ * @param {Map<string, Set<string>>} adj
+ * @param {number} cap
+ * @param {Rng} rng
+ * @returns {Array<[string, string]>}
+ */
 function greedyPairs (units, adj, cap, rng) {
+  const nb = neighbours(adj)
+  /** @type {Set<string>} */
   const used = new Set()
+  /** @type {Array<[string, string]>} */
   const out = []
-  const degree = u => adj.get(u).size
+  /** @param {string} u */
+  const degree = u => nb(u).size
+  /** @param {string[]} list */
   const most = list => list.reduce((a, b) => (degree(b) > degree(a) ? b : a))
   while (out.length < cap) {
-    const open = shuffle(units.filter(u => !used.has(u) && [...adj.get(u)].some(w => !used.has(w))), rng)
+    const open = shuffle(units.filter(u => !used.has(u) && [...nb(u)].some(w => !used.has(w))), rng)
     if (!open.length) break
     const v = most(open)
-    const w = most(shuffle([...adj.get(v)].filter(x => !used.has(x)), rng))
+    const w = most(shuffle([...nb(v)].filter(x => !used.has(x)), rng))
     used.add(v); used.add(w); out.push([v, w])
   }
   return out
 }
 
+/** @param {string[][]} arr @param {History} h */
 function opponentCost (arr, h) {
   let c = 0
   for (let i = 0; i < arr.length; i += 2) {
@@ -604,14 +807,21 @@ function opponentCost (arr, h) {
 // parejas rotan, cada par es una pareja, y las parejas se enfrentan repitiendo rival lo
 // menos posible; una pareja sin rival se completa con dos de los que descansarían, de los
 // que menos jugaron.
+/**
+ * @param {TourLike} t
+ * @param {History} h
+ * @param {Rng} rng
+ * @returns {Round}
+ */
 function everyoneRound (t, h, rng) {
   const units = activeUnits(t)
   const fixed = isFixed(t)
   const courts = courtsInUse(t)
   const pairs = planFirstRound(units, pendingPairs(t, h), fixed ? courts : courts * 2, rng)
+  /** @type {Group[]} */
   let groups
   if (fixed) {
-    const team = id => t.teams.find(x => x.id === id)
+    const team = teamOf(t)
     groups = pairs.map(([x, y]) => ({ a: team(x).players.slice(), b: team(y).players.slice(), teams: [x, y] }))
   } else {
     const teams = pairs.map(p => p.slice())
@@ -629,18 +839,30 @@ function everyoneRound (t, h, rng) {
     groups = []
     for (let i = 0; i < arr.length; i += 2) groups.push({ a: arr[i], b: arr[i + 1], teams: null })
   }
-  const playing = new Set(groups.flatMap(g => (fixed ? g.teams : [...g.a, ...g.b])))
+  const playing = new Set(groups.flatMap(g => (fixed ? g.teams || [] : [...g.a, ...g.b])))
   return makeRound(shuffle(groups, rng), units.filter(u => !playing.has(u)))
 }
 
 // ---------- ediciones ----------
 
+/**
+ * @param {Pick<TourLike, 'rounds'>} t
+ * @param {string} matchId
+ * @param {number | null} a
+ * @param {number | null} b
+ */
 export function setScore (t, matchId, a, b) {
   const m = findMatch(t, matchId)
   if (!m) throw new Error(`unknown match ${matchId}`)
   m.score = a == null && b == null ? null : { a, b }
 }
 
+/**
+ * @param {Pick<TourLike, 'rounds'>} t
+ * @param {string} matchId
+ * @param {number | null} a
+ * @param {number | null} b
+ */
 export function setSets (t, matchId, a, b) {
   const m = findMatch(t, matchId)
   if (!m) throw new Error(`unknown match ${matchId}`)
@@ -649,19 +871,30 @@ export function setSets (t, matchId, a, b) {
 
 // Encender o apagar lo que suma en la tabla. La última encendida no se apaga: sin nada
 // que sume, la tabla no ordena a nadie.
+/**
+ * @param {Pick<TourLike, 'settings'>} t
+ * @param {string} kind
+ * @param {boolean} on
+ */
 export function toggleScoring (t, kind, on) {
-  if (!SCORE_KINDS.includes(kind)) throw new Error(`unknown scoring kind: ${kind}`)
+  if (!isScoreKind(kind)) throw new Error(`unknown scoring kind: ${kind}`)
   if (!on && SCORE_KINDS.every(k => k === kind || !t.settings.scoring[k].on)) {
     throw new Error('at least one scoring kind must stay on')
   }
   t.settings.scoring[kind].on = on
 }
 
+/** @param {Pick<TourLike, 'rounds'>} t */
 const lastRoundScored = t => t.rounds.length > 0 &&
   t.rounds[t.rounds.length - 1].matches.some(m => m.score != null || m.sets != null)
 
+/** @param {Pick<TourLike, 'rounds'>} t */
 export const canRedoLastRound = t => t.rounds.length > 0 && !lastRoundScored(t)
 
+/**
+ * @param {TourLike} t
+ * @param {Rng} [rng]
+ */
 export function redoLastRound (t, rng = Math.random) {
   if (!canRedoLastRound(t)) throw new Error('the last round already has results')
   t.rounds.pop()
@@ -670,6 +903,7 @@ export function redoLastRound (t, rng = Math.random) {
   return r
 }
 
+/** @param {Pick<TourLike, 'rounds'>} t */
 export function removeLastRound (t) {
   if (!canRedoLastRound(t)) throw new Error('the last round already has results')
   t.rounds.pop()
@@ -678,8 +912,13 @@ export function removeLastRound (t) {
 // Cambiar entre parejas fijas y rotativas cambia qué se programa y qué se clasifica,
 // así que solo se permite mientras no haya resultados. Las rondas sin resultados se
 // rehacen con el modo nuevo.
+/**
+ * @param {TourLike} t
+ * @param {string} mode
+ * @param {Rng} [rng]
+ */
 export function setPartners (t, mode, rng = Math.random) {
-  if (!PARTNERS.includes(mode)) throw new Error(`unknown partners mode: ${mode}`)
+  if (mode !== 'rotating' && mode !== 'fixed') throw new Error(`unknown partners mode: ${mode}`)
   if (hasResults(t)) throw new Error('partners mode is locked once there are results')
   t.settings.partners = mode
   if (mode === 'fixed' && !t.teams.some(x => x.active)) {
@@ -699,8 +938,14 @@ export function setPartners (t, mode, rng = Math.random) {
 // Aplicar un set de reglas a un torneo: las reglas se COPIAN, así que editar o borrar el
 // set después no toca los torneos que ya lo usan. Cambiar el tipo de parejas con
 // resultados no se puede, y se comprueba ANTES de tocar nada: nada queda a medio aplicar.
+/** @param {TourLike} t @param {Settings} settings */
 export const canApplyRules = (t, settings) => settings.partners === t.settings.partners || !hasResults(t)
 
+/**
+ * @param {TourLike} t
+ * @param {Settings} settings
+ * @param {Rng} [rng]
+ */
 export function applyRules (t, settings, rng = Math.random) {
   checkSettings(settings)
   if (!canApplyRules(t, settings)) throw new Error('partners mode is locked once there are results')
@@ -711,6 +956,11 @@ export function applyRules (t, settings, rng = Math.random) {
 
 // Quitar a quien ya tiene partidos programados lo RETIRA (sigue en la tabla y en sus
 // partidos, pero no entra en las rondas nuevas). A quien no jugó nada se le borra.
+/**
+ * @param {Tournament} t
+ * @param {string} pid
+ * @returns {'retired' | 'deleted'}
+ */
 export function removePlayer (t, pid) {
   const p = t.players.find(x => x.id === pid)
   if (!p) throw new Error(`unknown player ${pid}`)
@@ -720,6 +970,11 @@ export function removePlayer (t, pid) {
   return 'deleted'
 }
 
+/**
+ * @param {Tournament} t
+ * @param {string} tid
+ * @returns {'retired' | 'deleted'}
+ */
 export function removeTeam (t, tid) {
   const team = t.teams.find(x => x.id === tid)
   if (!team) throw new Error(`unknown team ${tid}`)
@@ -729,6 +984,10 @@ export function removeTeam (t, tid) {
   return 'deleted'
 }
 
+/**
+ * @param {Tournament} t
+ * @param {string} id
+ */
 export function restoreUnit (t, id) {
   const u = t.players.find(x => x.id === id) || t.teams.find(x => x.id === id)
   if (!u) throw new Error(`unknown unit ${id}`)
@@ -743,6 +1002,10 @@ export function restoreUnit (t, id) {
 // congele la pestaña y a abrir el torneo en otro aparato. Los minutos se fijan al
 // EMPEZAR, no al generar la ronda: cambiar la duración antes de arrancar sí cuenta.
 
+/**
+ * @param {Pick<TourLike, 'rounds'>} t
+ * @param {string} roundId
+ */
 export function findRound (t, roundId) {
   const r = t.rounds.find(x => x.id === roundId)
   if (!r) throw new Error(`unknown round ${roundId}`)
@@ -750,6 +1013,12 @@ export function findRound (t, roundId) {
 }
 
 // { state: 'idle' | 'running' | 'paused' | 'done', remainingMs, minutes }
+/**
+ * @param {Pick<TourLike, 'settings'>} t
+ * @param {Round} round
+ * @param {number} now
+ * @returns {ClockView}
+ */
 export function clockOf (t, round, now) {
   const c = round.clock
   if (!c) return { state: 'idle', remainingMs: t.settings.matchMinutes * MINUTE, minutes: t.settings.matchMinutes }
@@ -759,6 +1028,11 @@ export function clockOf (t, round, now) {
   return { state, remainingMs, minutes: c.minutes }
 }
 
+/**
+ * @param {TourLike} t
+ * @param {string} roundId
+ * @param {number} now
+ */
 export function startClock (t, roundId, now) {
   if (t.settings.matchEnd !== 'time') throw new Error('this tournament does not play on time')
   const r = findRound(t, roundId)
@@ -766,24 +1040,40 @@ export function startClock (t, roundId, now) {
   r.clock = { minutes: t.settings.matchMinutes, runningSince: now, elapsedMs: 0 }
 }
 
+/**
+ * @param {TourLike} t
+ * @param {string} roundId
+ * @param {number} now
+ */
 export function pauseClock (t, roundId, now) {
   const r = findRound(t, roundId)
-  if (clockOf(t, r, now).state !== 'running') throw new Error(`the clock of round ${roundId} is not running`)
-  r.clock.elapsedMs += now - r.clock.runningSince
-  r.clock.runningSince = null
+  const c = r.clock
+  if (!c || c.runningSince == null || clockOf(t, r, now).state !== 'running') throw new Error(`the clock of round ${roundId} is not running`)
+  c.elapsedMs += now - c.runningSince
+  c.runningSince = null
 }
 
+/**
+ * @param {TourLike} t
+ * @param {string} roundId
+ * @param {number} now
+ */
 export function resumeClock (t, roundId, now) {
   const r = findRound(t, roundId)
-  if (clockOf(t, r, now).state !== 'paused') throw new Error(`the clock of round ${roundId} is not paused`)
+  if (!r.clock || clockOf(t, r, now).state !== 'paused') throw new Error(`the clock of round ${roundId} is not paused`)
   r.clock.runningSince = now
 }
 
+/**
+ * @param {Pick<TourLike, 'rounds'>} t
+ * @param {string} roundId
+ */
 export function resetClock (t, roundId) {
   findRound(t, roundId).clock = null
 }
 
 // m:ss, redondeando hacia arriba: marca 0:00 solo cuando de verdad se acabó.
+/** @param {number} ms */
 export function formatClock (ms) {
   const s = Math.ceil(ms / 1000)
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
@@ -798,6 +1088,10 @@ export function formatClock (ms) {
 // que no cuadre lo para `checkSettings`. Cubierta por test.
 // Ajustes guardados antes de que existiera alguno de sus campos (en un torneo o en un set de
 // reglas). Lo que se añade conserva el comportamiento que tenían al guardarse.
+/**
+ * @param {StoredSettings} s se completa EN EL SITIO
+ * @returns {Settings}
+ */
 export function migrateSettings (s) {
   if (typeof s.scoring === 'string') {
     const was = s.scoring
@@ -812,10 +1106,16 @@ export function migrateSettings (s) {
   // MIGRACIÓN (se quita el 2026-10-15): antes de «auto» las canchas eran siempre un número
   // fijo, y lo guardado lo sigue siendo. Prueba: «settings saved before auto courts…».
   if (s.courtsMode === undefined) s.courtsMode = 'fixed'
-  checkSettings(s)
-  return s
+  // Ya completo: lo que no cuadre lo para checkSettings.
+  const out = /** @type {Settings} */ (s)
+  checkSettings(out)
+  return out
 }
 
+/**
+ * @param {StoredTournament} t se completa EN EL SITIO
+ * @returns {Tournament}
+ */
 export function migrateTournament (t) {
   migrateSettings(t.settings)
   if (t.rulesetId === undefined) t.rulesetId = null
@@ -823,5 +1123,38 @@ export function migrateTournament (t) {
     if (r.clock === undefined) r.clock = null
     for (const m of r.matches) if (m.sets === undefined) m.sets = null
   }
-  return t
+  return /** @type {Tournament} */ (t)
+}
+
+// ---------- utilidades ----------
+
+/** @param {string} k @returns {k is ScoreKind} */
+function isScoreKind (k) {
+  return SCORE_KINDS.some(x => x === k)
+}
+
+/**
+ * La pareja de ese id; si no está, el torneo está mal y se para.
+ * @param {TourLike} t
+ */
+function teamOf (t) {
+  /** @param {string} id */
+  return id => {
+    const team = t.teams.find(x => x.id === id)
+    if (!team) throw new Error(`unknown team ${id}`)
+    return team
+  }
+}
+
+/**
+ * Los vecinos de una unidad en el grafo de pares pendientes.
+ * @param {Map<string, Set<string>>} adj
+ */
+function neighbours (adj) {
+  /** @param {string} u */
+  return u => {
+    const n = adj.get(u)
+    if (!n) throw new Error(`unit ${u} is not in the plan`)
+    return n
+  }
 }

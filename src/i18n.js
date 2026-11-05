@@ -1,7 +1,11 @@
 // Textos es/en (§9). La fuente de verdad del idioma es <dotrino-topbar>: lo resuelve al
 // registrarse, lo deja en <html lang> y avisa de cada cambio con 'dotrino-lang'.
 // GAME/SET/TIE-BREAK se usan igual en los dos idiomas.
+import { findAll, attr } from './dom.js'
 
+/** @typedef {'es' | 'en'} Lang */
+
+/** @type {Record<Lang, Record<string, string>>} */
 export const DICT = {
   en: {
     results: '📋 Results', optionsTitle: 'Edit the match options', editName: 'Edit name',
@@ -257,6 +261,7 @@ export const DICT = {
   }
 }
 
+/** @type {Lang | null} */
 let lang = null
 
 export function initLang () {
@@ -266,33 +271,46 @@ export function initLang () {
     : ((navigator.language || 'en').toLowerCase().startsWith('es') ? 'es' : 'en')
 }
 
+/** @returns {Lang} */
 export function getLang () {
   if (!lang) throw new Error('i18n used before initLang()')
   return lang
 }
 
+/** @param {string} l */
 export function setLang (l) {
   if (l !== 'es' && l !== 'en') throw new Error(`unsupported lang: ${l}`)
   lang = l
 }
 
+/**
+ * @param {string} key
+ * @param {Record<string, string | number | boolean>} [vars]
+ * @returns {string}
+ */
 export function t (key, vars) {
   const s = DICT[getLang()][key]
   if (s === undefined) throw new Error(`missing i18n key: ${key} (${lang})`)
   if (!vars) return s
-  return s.replace(/\{(\w+)\}/g, (_, k) => {
+  return s.replace(/\{(\w+)\}/g, (/** @type {string} */ _, /** @type {string} */ k) => {
     if (!(k in vars)) throw new Error(`missing i18n var "${k}" for ${key}`)
     return String(vars[k])
   })
 }
 
 // Con cantidad: usa `<key>_one` cuando n es 1 («1 ronda», no «1 rondas»).
+/**
+ * @param {string} key
+ * @param {number} n
+ * @param {Record<string, string | number>} [vars]
+ */
 export function tn (key, n, vars = { n }) {
   return t(n === 1 ? key + '_one' : key, vars)
 }
 
+/** @param {ParentNode} [root] */
 export function applyStatic (root = document) {
-  for (const el of root.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n)
-  for (const el of root.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle)
-  for (const el of root.querySelectorAll('[data-i18n-aria]')) el.setAttribute('aria-label', t(el.dataset.i18nAria))
+  for (const el of findAll(root, '[data-i18n]')) el.textContent = t(attr(el, 'data-i18n'))
+  for (const el of findAll(root, '[data-i18n-title]')) el.title = t(attr(el, 'data-i18n-title'))
+  for (const el of findAll(root, '[data-i18n-aria]')) el.setAttribute('aria-label', t(attr(el, 'data-i18n-aria')))
 }

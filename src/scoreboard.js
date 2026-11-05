@@ -1,7 +1,7 @@
 // Marcador táctil de un partido: puntos, juegos, sets, tie-break y saque.
 // Juega un partido suelto o uno del torneo (`state.link`). En el segundo caso los
 // juegos se acumulan sin cerrar sets, y el resultado vuelve al torneo.
-import { $, cap, escapeHtml } from './dom.js'
+import { $, cap, escapeHtml, find, findAll, closest, attr, reason } from './dom.js'
 import { t } from './i18n.js'
 import { ask, toast } from './ui/dialog.js'
 import { listDocs, putDoc, removeDoc } from './storage.js'
@@ -13,17 +13,43 @@ const CONFIG_KEY = 'padel.config'
 // Los resultados guardados son del usuario: store.
 const RESULTS_THREAD = 'padel.results'
 
+/** @typedef {import('./types').Side} Side */
+/** @typedef {import('./types').SideScore} SideScore */
+/** @typedef {import('./types').SetResult} SetResult */
+/** @typedef {import('./types').MatchLink} MatchLink */
+/** @typedef {import('./types').ScoreboardHooks} ScoreboardHooks */
+/** @typedef {import('./types').SavedResult} SavedResult */
+/** @typedef {'advantage' | 'star' | 'golden'} Scoring */
+/**
+ * El marcador en un instante (lo que se deshace y lo que se guarda).
+ * @typedef {{ left: SideScore, right: SideScore, server: Side, gameNum: number, tiebreak: boolean, setsHistory: SetResult[] }} Snapshot
+ */
+/**
+ * El partido en curso tal como se guarda en localStorage.
+ * @typedef {Snapshot & { undo: Snapshot[], link: MatchLink | null, names: { left: string, right: string } }} LiveSave
+ */
+
+/** @type {Scoring[]} */
 const SCORINGS = ['advantage', 'star', 'golden']
 const SETS = [1, 3, 5]
+/** @type {Side[]} */
+const SIDES = ['left', 'right']
+
+/** @param {unknown} v @returns {v is Scoring} */
+const isScoring = v => SCORINGS.some(x => x === v)
+/** @param {unknown} v @returns {v is Side} */
+const isSide = v => v === 'left' || v === 'right'
 
 // scoring: 'advantage' (ganar por 2) | 'star' (doble ventaja / Star Point FIP: dos
 // ventajas y luego punto de oro) | 'golden' (punto de oro directo).
 // sets: 1 (cuenta sin fin), 3 o 5. Solo cambia cómo se lee el marcador; el partido lo
 // cierra el botón Nuevo, no un límite.
+/** @type {{ scoring: Scoring, sets: number }} */
 const config = { scoring: 'golden', sets: 3 }
 
 // p = puntos del juego actual (0..40 / ventaja, o nº en tie-break),
 // g = juegos del set actual, s = sets ganados.
+/** @type {Snapshot & { undo: Snapshot[], link: MatchLink | null }} */
 const state = {
   left: { p: 0, g: 0, s: 0 },
   right: { p: 0, g: 0, s: 0 },
@@ -35,19 +61,43 @@ const state = {
   link: null // { tournamentId, tournamentName, matchId, round, court, target, left, right }
 }
 
+/** @type {ScoreboardHooks | null} */
 let hooks = null // { saveLinked, linkedSaved, linkedClock }
+/** @type {import('./types').ClockState | null} */
 let lastClock = null // último estado visto del cronómetro del partido del torneo
 
+/** Los ganchos del torneo; existen desde `initScoreboard`. */
+function hooksOf () {
+  if (!hooks) throw new Error('scoreboard used before initScoreboard()')
+  return hooks
+}
+
+/** El partido del torneo que está en el marcador; quien llama ya sabe que hay uno. */
+function linkOf () {
+  const l = state.link
+  if (!l) throw new Error('no tournament match in the scoreboard')
+  return l
+}
+
+const nameLeft = () => $('nameLeft', HTMLInputElement)
+const nameRight = () => $('nameRight', HTMLInputElement)
+
+/** @param {Side} side @returns {Side} */
 const other = side => (side === 'left' ? 'right' : 'left')
 const flipServer = () => { state.server = other(state.server) }
 // Los juegos se acumulan sin cerrar sets a 1 set, o en un partido del torneo que no
 // cuenta sets. Si el torneo puntúa por sets, su partido cierra sets de verdad.
 const endless = () => (state.link ? !state.link.sets : config.sets === 1)
 // Juegos de un lado en todo el partido: los de los sets cerrados más los del set en curso.
+/** @param {Side} side */
 const totalGames = side => state.setsHistory.reduce((n, s) => n + s[side], 0) + state[side].g
 
 // ---------- persistencia local ----------
 
+/**
+ * @param {string} key
+ * @returns {unknown}
+ */
 function readJson (key) {
   const raw = localStorage.getItem(key)
   if (raw == null) return null
@@ -61,13 +111,14 @@ function readJson (key) {
 }
 
 function loadConfig () {
-  const c = readJson(CONFIG_KEY)
+  const c = /** @type {{ scoring?: unknown, sets?: unknown } | null} */ (readJson(CONFIG_KEY))
   if (!c) return
-  if (SCORINGS.includes(c.scoring)) config.scoring = c.scoring
-  if (SETS.includes(c.sets)) config.sets = c.sets
+  if (isScoring(c.scoring)) config.scoring = c.scoring
+  if (typeof c.sets === 'number' && SETS.includes(c.sets)) config.sets = c.sets
 }
 const saveConfig = () => localStorage.setItem(CONFIG_KEY, JSON.stringify(config))
 
+/** @returns {Snapshot} */
 function snapshot () {
   return {
     left: { ...state.left },
@@ -79,6 +130,7 @@ function snapshot () {
   }
 }
 
+/** @param {Snapshot} s */
 function apply (s) {
   state.left = { ...s.left }
   state.right = { ...s.right }
@@ -95,18 +147,18 @@ function saveLive () {
     ...snapshot(),
     undo: state.undo,
     link: state.link,
-    names: { left: $('nameLeft').value, right: $('nameRight').value }
+    names: { left: nameLeft().value, right: nameRight().value }
   }))
 }
 
 function loadLive () {
-  const d = readJson(LIVE_KEY)
+  const d = /** @type {LiveSave | null} */ (readJson(LIVE_KEY))
   if (!d) return
   apply(d)
   state.undo = d.undo
   state.link = d.link
-  $('nameLeft').value = d.names.left
-  $('nameRight').value = d.names.right
+  nameLeft().value = d.names.left
+  nameRight().value = d.names.right
 }
 
 // ---------- puntuación ----------
@@ -116,6 +168,7 @@ function loadLive () {
 //  · 'advantage' → 2: hay que ganar por dos (la igualdad se repite sin fin).
 //  · 'star'      → 2, pero a la 3.ª igualdad (ambos en 5 = se gastaron las dos
 //                  ventajas) pasa a punto de oro = 1.
+/** @param {number} a @param {number} b */
 function diffNeeded (a, b) {
   if (config.scoring === 'golden') return 1
   if (config.scoring === 'star' && Math.min(a, b) >= 5) return 1
@@ -123,11 +176,13 @@ function diffNeeded (a, b) {
 }
 
 // ¿El marcador a-b ya cierra el juego (o el tie-break) a favor del primero?
+/** @param {number} a @param {number} b */
 function closes (a, b) {
   if (state.tiebreak) return a >= 7 && a - b >= 2
   return a >= 4 && a - b >= diffNeeded(a, b)
 }
 
+/** @param {Side} side */
 function winPoint (side) {
   pushUndo()
   const A = state[side]
@@ -147,6 +202,7 @@ function winPoint (side) {
   if (gameWon) checkLinkedTarget()
 }
 
+/** @param {Side} side */
 function winGame (side) {
   const o = other(side)
   state[side].g++
@@ -159,6 +215,7 @@ function winGame (side) {
   else if (state.left.g === 6 && state.right.g === 6) state.tiebreak = true
 }
 
+/** @param {Side} side @param {boolean} viaTie */
 function closeSet (side, viaTie) {
   const o = other(side)
   if (viaTie) { state[side].g = 7; state[o].g = 6 }
@@ -172,6 +229,11 @@ function closeSet (side, viaTie) {
 }
 
 // Ajuste manual de sets/games (+/−) para corregir el marcador.
+/**
+ * @param {Side} side
+ * @param {'g' | 's'} kind
+ * @param {number} delta
+ */
 function adjust (side, kind, delta) {
   const next = state[side][kind] + delta
   if (next < 0) return
@@ -184,12 +246,14 @@ function adjust (side, kind, delta) {
 // Ajuste fino del punto (+/−): corrige el juego en curso sin deshacer jugadas. Nunca
 // cierra el juego ni el set —para eso está tocar el panel—, así que se rechaza el
 // ajuste que dejaría un juego ya ganado (y así el marcador sigue en 0/15/30/40/AD).
+/** @param {Side} side @param {number} delta */
 function canAdjustPoint (side, delta) {
   const a = state[side].p + delta
   const b = state[other(side)].p
   return a >= 0 && !closes(a, b) && !closes(b, a)
 }
 
+/** @param {Side} side @param {number} delta */
 function adjustPoint (side, delta) {
   if (!canAdjustPoint(side, delta)) return
   pushUndo()
@@ -197,6 +261,7 @@ function adjustPoint (side, delta) {
   render()
 }
 
+/** @param {Side} side */
 function displayPoint (side) {
   const a = state[side].p
   const b = state[other(side)].p
@@ -215,13 +280,20 @@ export function render () {
   // Lado R/L alterna en cada punto; el jugador rota P1,P1,P2,P2 por game.
   const courtSide = ((state.left.p + state.right.p) % 2) === 0 ? 'R' : 'L'
   const player = (Math.floor(state.gameNum / 2) % 2) === 0 ? 'P1' : 'P2'
-  for (const side of ['left', 'right']) {
+  for (const side of SIDES) {
     const S = cap(side)
     const d = displayPoint(side)
     const pts = $('points' + S)
     pts.textContent = d.txt
     pts.classList.toggle('ad', d.ad)
     // El SET va en una fila más grande que el GAME: es la unidad mayor.
+    /**
+     * @param {'s' | 'g'} kind
+     * @param {string} cls
+     * @param {number} value
+     * @param {string} label
+     * @param {number} total
+     */
     const row = (kind, cls, value, label, total) =>
       `<div class="meta-row ${cls}">` +
         `<button class="adj" data-side="${side}" data-kind="${kind}" data-delta="-1"` +
@@ -236,6 +308,7 @@ export function render () {
     $('meta' + S).innerHTML =
       (showSets ? row('s', 'row-sets', state[side].s, 'sets', state.link || endless() ? 0 : config.sets) : '') +
       row('g', 'row-games', state[side].g, 'games', 0)
+    /** @param {number} delta */
     const pointBtn = delta =>
       `<button class="adj adj-points" data-side="${side}" data-kind="p" data-delta="${delta}"` +
         `${canAdjustPoint(side, delta) ? '' : ' disabled'}` +
@@ -250,8 +323,8 @@ export function render () {
 }
 
 function renderOptions () {
-  for (const b of document.querySelectorAll('#scoringGroup .seg-btn')) b.classList.toggle('on', b.dataset.scoring === config.scoring)
-  for (const b of document.querySelectorAll('#setsGroup .seg-btn')) b.classList.toggle('on', Number(b.dataset.sets) === config.sets)
+  for (const b of findAll(document, '#scoringGroup .seg-btn')) b.classList.toggle('on', b.dataset.scoring === config.scoring)
+  for (const b of findAll(document, '#setsGroup .seg-btn')) b.classList.toggle('on', Number(b.dataset.sets) === config.sets)
   $('scoringDesc').innerHTML = t('desc_' + config.scoring)
   $('setsDesc').innerHTML = t('desc_sets' + config.sets)
   // Las opciones del partido, a la vista arriba del marcador; tocarlas las edita.
@@ -266,18 +339,19 @@ function renderLink () {
   $('linkedBar').hidden = !l
   $('btnNew').textContent = l ? t('saveResult') : t('newMatch')
   // Jugando un partido del torneo los nombres vienen del torneo: el lápiz se deshabilita.
-  for (const b of document.querySelectorAll('.edit-name')) b.disabled = !!l
+  for (const b of findAll(document, '.edit-name', HTMLButtonElement)) b.disabled = !!l
   if (l) $('linkedLabel').textContent = linkLabel(Date.now())
-  $('nameLeft').placeholder = t('teamA')
-  $('nameRight').placeholder = t('teamB')
+  nameLeft().placeholder = t('teamA')
+  nameRight().placeholder = t('teamB')
 }
 
 // El rótulo del partido del torneo. Por tiempo lleva la cuenta atrás de su ronda.
+/** @param {number} now */
 function linkLabel (now) {
-  const l = state.link
+  const l = linkOf()
   const head = t('linkedLabel', { name: l.tournamentName, round: l.round, court: l.court })
   if (!l.timed) return head + ' · ' + (l.target ? t('toGames', { n: l.target }) : t('freeGames'))
-  const c = hooks.linkedClock(l, now)
+  const c = hooksOf().linkedClock(l, now)
   if (!c) return head + ' · ' + t('onTime')
   return head + ' · ⏱ ' + (c.state === 'done' ? t('clockDone') : formatClock(c.remainingMs))
 }
@@ -285,6 +359,10 @@ function linkLabel (now) {
 // Mini cancha landscape (vista superior): red vertical en el centro, mitad izquierda =
 // pareja izquierda. El que saca está en SU mitad y sirve cruzado a la caja del rival.
 // R/L = derecha/izquierda del servidor mirando a la red.
+/**
+ * @param {Side} side
+ * @param {'R' | 'L'} courtSide
+ */
 function courtSvg (side, courtSide) {
   const left = side === 'left'
   // left mira a la derecha: R = abajo, L = arriba. right mira a la izquierda: R = arriba, L = abajo.
@@ -292,9 +370,9 @@ function courtSvg (side, courtSide) {
   const srvLeft = left
   const recLeft = !srvLeft
   const recTop = !srvTop
-  const boxX = l => (l ? 28 : 50)
-  const centerX = l => (l ? 39 : 61)
-  const centerY = top => (top ? 18 : 46)
+  const boxX = (/** @type {boolean} */ l) => (l ? 28 : 50)
+  const centerX = (/** @type {boolean} */ l) => (l ? 39 : 61)
+  const centerY = (/** @type {boolean} */ top) => (top ? 18 : 46)
   const line = 'stroke="rgba(255,255,255,.85)" fill="none"'
   const ax = centerX(srvLeft)
   const ay = centerY(srvTop)
@@ -317,6 +395,7 @@ function courtSvg (side, courtSide) {
   </svg>`
 }
 
+/** @param {Side} side */
 function popTap (side) {
   const el = $('pop' + cap(side))
   el.classList.remove('anim')
@@ -382,8 +461,8 @@ async function newMatch () {
       await putDoc(RESULTS_THREAD, id, {
         id,
         date: Date.now(),
-        left: $('nameLeft').value || t('teamA'),
-        right: $('nameRight').value || t('teamB'),
+        left: nameLeft().value || t('teamA'),
+        right: nameRight().value || t('teamB'),
         sets,
         setsLeft,
         setsRight
@@ -391,7 +470,7 @@ async function newMatch () {
     } catch (e) {
       // Sin guardar no se reinicia: el marcador sigue ahí para no perder el partido.
       console.error('[padel] could not save result:', e)
-      toast(t('resultSaveFailed', { reason: e.message }), 'error')
+      toast(t('resultSaveFailed', { reason: reason(e) }), 'error')
       return
     }
   }
@@ -402,6 +481,11 @@ async function newMatch () {
 
 export const linkedMatchId = () => (state.link ? state.link.matchId : null)
 
+/**
+ * Juega en el marcador un partido del torneo. false si el usuario no quiso reemplazar el que había.
+ * @param {MatchLink} link
+ * @returns {Promise<boolean>}
+ */
 export async function playLinked (link) {
   if (state.link && state.link.matchId === link.matchId) return true
   if (hasProgress() || state.link) {
@@ -411,10 +495,10 @@ export async function playLinked (link) {
   state.link = link
   // El estado del reloj AL ENLAZAR: si ya corría y se acaba antes del primer tic, el
   // partido igual se guarda solo.
-  const c = link.timed ? hooks.linkedClock(link, Date.now()) : null
+  const c = link.timed ? hooksOf().linkedClock(link, Date.now()) : null
   lastClock = c ? c.state : null
-  $('nameLeft').value = link.left
-  $('nameRight').value = link.right
+  nameLeft().value = link.left
+  nameRight().value = link.right
   resetMatch()
   return true
 }
@@ -425,7 +509,7 @@ function checkLinkedTarget () {
 }
 
 const resultText = () => {
-  const l = state.link
+  const l = linkOf()
   const sets = l.sets ? `  (SETS ${state.left.s}–${state.right.s})` : ''
   return `${l.left}  ${totalGames('left')} – ${totalGames('right')}  ${l.right}${sets}`
 }
@@ -441,8 +525,8 @@ async function saveLinked () {
 // Guarda en el torneo lo que marca ahora y suelta el partido. false si no se pudo (el
 // torneo ya dijo por qué).
 function commitLinked () {
-  const l = state.link
-  const saved = hooks.saveLinked({
+  const l = linkOf()
+  const saved = hooksOf().saveLinked({
     link: l,
     games: [totalGames('left'), totalGames('right')],
     sets: l.sets ? [state.left.s, state.right.s] : null
@@ -451,7 +535,7 @@ function commitLinked () {
   // Primero se suelta el partido y después se avisa: si se avisara antes, la lista de
   // partidos se pintaría con este todavía «en el marcador».
   unlink()
-  hooks.linkedSaved()
+  hooksOf().linkedSaved()
   return true
 }
 
@@ -461,13 +545,14 @@ function timeUp () {
   if (commitLinked()) toast(t('timeUpSaved', { result: text }))
 }
 
+/** @param {number} now */
 export function tick (now) {
   const l = state.link
   if (!l || !l.timed) {
     lastClock = null
     return
   }
-  const c = hooks.linkedClock(l, now)
+  const c = hooksOf().linkedClock(l, now)
   const before = lastClock
   lastClock = c ? c.state : null
   const label = linkLabel(now)
@@ -477,8 +562,8 @@ export function tick (now) {
 
 function unlink () {
   state.link = null
-  $('nameLeft').value = ''
-  $('nameRight').value = ''
+  nameLeft().value = ''
+  nameRight().value = ''
   resetMatch()
 }
 
@@ -489,11 +574,13 @@ async function leaveLinked () {
 
 // ---------- resultados guardados ----------
 
+/** @param {string} id */
 const isOpen = id => $(id).classList.contains('open')
 
+/** @param {number} ts */
 function formatDate (ts) {
   const d = new Date(ts)
-  const pad = n => String(n).padStart(2, '0')
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, '0')
   return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
@@ -505,12 +592,13 @@ async function openResults () {
 async function paintResults () {
   const list = $('resultsList')
   list.innerHTML = `<div class="empty">${escapeHtml(t('loading'))}</div>`
+  /** @type {SavedResult[]} */
   let results
   try {
-    results = await listDocs(RESULTS_THREAD)
+    results = /** @type {SavedResult[]} */ (await listDocs(RESULTS_THREAD))
   } catch (e) {
     console.error('[padel] could not read results:', e)
-    list.innerHTML = `<div class="empty">${escapeHtml(t('resultsLoadFailed', { reason: e.message }))}</div>`
+    list.innerHTML = `<div class="empty">${escapeHtml(t('resultsLoadFailed', { reason: reason(e) }))}</div>`
     return
   }
   if (!results.length) {
@@ -537,12 +625,13 @@ async function paintResults () {
   }).join('')
 }
 
+/** @param {string} id */
 async function deleteResult (id) {
   try {
     await removeDoc(RESULTS_THREAD, id)
   } catch (e) {
     console.error('[padel] could not delete result:', e)
-    toast(t('resultDeleteFailed', { reason: e.message }), 'error')
+    toast(t('resultDeleteFailed', { reason: reason(e) }), 'error')
     return
   }
   await paintResults()
@@ -555,37 +644,44 @@ export function applyLang () {
   if (isOpen('modalResults')) paintResults()
 }
 
+/** @param {ScoreboardHooks} h */
 export function initScoreboard (h) {
   hooks = h
   loadConfig()
   loadLive()
 
-  const tapPanel = side => e => {
-    if (e.target.closest('.name-wrap') || e.target.closest('.adj')) return
+  /** @param {Side} side */
+  const tapPanel = side => (/** @type {Event} */ e) => {
+    if (closest(e, '.name-wrap') || closest(e, '.adj')) return
     winPoint(side)
   }
   $('teamLeft').addEventListener('click', tapPanel('left'))
   $('teamRight').addEventListener('click', tapPanel('right'))
 
   // Botones +/− de punto, sets y games (delegado: se recrean en cada render).
-  document.querySelector('.board').addEventListener('click', e => {
-    const b = e.target.closest('.adj')
+  find(document, '.board').addEventListener('click', e => {
+    const b = closest(e, '.adj')
     if (!b) return
     const delta = Number(b.dataset.delta)
-    if (b.dataset.kind === 'p') adjustPoint(b.dataset.side, delta)
-    else adjust(b.dataset.side, b.dataset.kind, delta)
+    const side = b.dataset.side
+    const kind = b.dataset.kind
+    if (!isSide(side)) throw new Error(`unknown side: ${side}`)
+    if (kind === 'p') adjustPoint(side, delta)
+    else if (kind === 'g' || kind === 's') adjust(side, kind, delta)
+    else throw new Error(`unknown adjust kind: ${kind}`)
   })
 
+  /** @param {HTMLInputElement} input */
   const editName = input => {
     if (state.link || !input.readOnly) return
     input.readOnly = false
     input.focus()
     input.select()
   }
-  for (const b of document.querySelectorAll('.edit-name')) {
-    b.addEventListener('click', e => { e.stopPropagation(); editName($(b.dataset.target)) })
+  for (const b of findAll(document, '.edit-name')) {
+    b.addEventListener('click', e => { e.stopPropagation(); editName($(attr(b, 'data-target'), HTMLInputElement)) })
   }
-  for (const input of document.querySelectorAll('.board .name')) {
+  for (const input of findAll(document, '.board .name', HTMLInputElement)) {
     input.addEventListener('click', e => { e.stopPropagation(); editName(input) })
     input.addEventListener('blur', () => { input.readOnly = true; saveLive() })
     input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); input.blur() } })
@@ -600,8 +696,8 @@ export function initScoreboard (h) {
   $('btnCloseResults').addEventListener('click', () => $('modalResults').classList.remove('open'))
   $('modalResults').addEventListener('click', e => { if (e.target === $('modalResults')) $('modalResults').classList.remove('open') })
   $('resultsList').addEventListener('click', e => {
-    const b = e.target.closest('[data-delete]')
-    if (b) deleteResult(b.dataset.delete)
+    const b = closest(e, '[data-delete]')
+    if (b) deleteResult(attr(b, 'data-delete'))
   })
 
   $('btnOptions').addEventListener('click', () => $('modalOptions').classList.add('open'))
@@ -609,7 +705,7 @@ export function initScoreboard (h) {
   $('modalOptions').addEventListener('click', e => { if (e.target === $('modalOptions')) $('modalOptions').classList.remove('open') })
 
   // Se aplican al instante, sin tocar el marcador.
-  for (const b of document.querySelectorAll('#setsGroup .seg-btn')) {
+  for (const b of findAll(document, '#setsGroup .seg-btn')) {
     b.addEventListener('click', () => {
       config.sets = Number(b.dataset.sets)
       // Sin fin no hay tie-break; al volver a 3/5 un 6-6 en curso sí lo es.
@@ -618,9 +714,11 @@ export function initScoreboard (h) {
       render()
     })
   }
-  for (const b of document.querySelectorAll('#scoringGroup .seg-btn')) {
+  for (const b of findAll(document, '#scoringGroup .seg-btn')) {
     b.addEventListener('click', () => {
-      config.scoring = b.dataset.scoring
+      const scoring = b.dataset.scoring
+      if (!isScoring(scoring)) throw new Error(`unknown scoring: ${scoring}`)
+      config.scoring = scoring
       saveConfig()
       render()
     })

@@ -9,7 +9,7 @@
 // del topbar, o el ✎ de cada set en Torneo). Cada regla se lee como texto y se edita aparte.
 // El formulario se pinta en UN solo sitio a la vez: en el modal si está abierto, si no en la
 // pestaña.
-import { $, escapeHtml as esc } from '../dom.js'
+import { $, escapeHtml as esc, find, findAll, closest, attr, up, need, reason } from '../dom.js'
 import { t, tn, getLang } from '../i18n.js'
 import { ask, toast } from '../ui/dialog.js'
 import { prepareAlarm, ring, keepAwake } from '../ui/alarm.js'
@@ -17,14 +17,48 @@ import * as engine from './engine.js'
 import * as repo from './repo.js'
 import * as live from './live.js'
 
+/** @typedef {import('../types').Tournament} Tournament */
+/** @typedef {import('../types').Settings} Settings */
+/** @typedef {import('../types').Round} Round */
+/** @typedef {import('../types').Match} Match */
+/** @typedef {import('../types').Player} Player */
+/** @typedef {import('../types').Team} Team */
+/** @typedef {import('../types').UserRuleset} UserRuleset */
+/** @typedef {import('../types').Watching} Watching */
+/** @typedef {import('../types').TournamentUi} TournamentUi */
+/** @typedef {import('../types').MatchLink} MatchLink */
+/** @typedef {import('../types').LinkedResult} LinkedResult */
+/** @typedef {import('../types').ClockView} ClockView */
+/** @typedef {import('./engine.js').TourLike} TourLike */
+/**
+ * Un set de reglas tal como se lista: los de la app, los del usuario, o las reglas propias
+ * del torneo (id '').
+ * @typedef {{ id: string, name: string, settings: Settings, builtin?: boolean }} RulesetLike
+ */
+/**
+ * El formulario de reglas: de dónde parte (`source`) y lo que se lleva escrito.
+ * @typedef {{ source: 'own' | 'builtin' | 'set', baseId: string | null, baseName: string, name: string, settings: Settings }} RuleForm
+ */
+
+/** @type {TournamentUi | null} */
 let ui = null // { goTab, playMatch, linkedMatchId, openShare, leaveWatch }
 // Mirando un torneo ajeno (`#watch=…`): { state, status, reason }. Partidos y Tabla pintan
 // el torneo que llegó, en solo lectura. null en la app normal.
+/** @type {Watching | null} */
 let watching = null
+/** @type {Tournament | null} */
 let draft = null // torneo que se está creando: no existe en el store hasta «Empezar»
+/** @type {string | null} */
 let openRule = null // la regla que se está editando, una a la vez
+/** @type {RuleForm | null} */
 let ruleForm = null // { source, baseId, name, settings }: el formulario del modal de reglas (editar un set o crear uno a partir de él)
+/** @type {Tournament | null} */
 let probe = null // sin torneo abierto, las reglas se miden contra uno vacío con «Default»
+
+/** Lo que la app le pasó en `initTournamentViews`. */
+const app = () => need(ui, 'tournament views (initTournamentViews was not called)')
+/** Lo que llegó del torneo que se mira; solo se llama mirando. */
+const watched = () => need(watching, 'watching state')
 // Qué torneos enseña «Mis torneos»: los de hoy por defecto (dueño, 2026-09-15). Sobrevive a
 // un refresco pero no a cerrar la pestaña, como la pestaña activa (CONVENCIONES §4).
 const PERIOD_KEY = 'padel.historyPeriod'
@@ -33,31 +67,39 @@ let historyPeriod = readPeriod()
 function readPeriod () {
   try {
     const v = sessionStorage.getItem(PERIOD_KEY)
-    return engine.HISTORY_PERIODS.includes(v) ? v : 'today'
+    return v !== null && engine.HISTORY_PERIODS.includes(v) ? v : 'today'
   } catch {
     return 'today' // sin sessionStorage (modo privado): el de por defecto
   }
 }
 
+/** @type {Record<string, [number, number]>} */
 const RANGES = { courts: [1, 20], limitValue: [1, 99], gamesPerMatch: [0, 20], matchMinutes: [5, 120], points: [1, 10] }
 // Los minutos van de 1 en 1: el valor por defecto (12) no es múltiplo de 5, y de 5 en 5 no
 // se podría volver a él.
+/** @type {Record<string, number>} */
 const STEPS = { matchMinutes: 1 }
+/** @type {Record<string, string>} */
 const LABELS = { name: 'name', rulesetName: 'rulesetName', partners: 'partners', pairing: 'pairing', courts: 'courts', limit: 'limit', scoring: 'scoring', matchEnd: 'matchEnd' }
 const INFOS = new Set(['partners', 'pairing', 'courts', 'limit', 'scoring', 'matchEnd'])
+/** @type {Record<string, string>} */
 const PARTNER_LABELS = { rotating: 'partnersRotating', fixed: 'partnersFixed' }
+/** @type {Record<string, string>} */
 const PAIRING_LABELS = { random: 'pairingRandom', ranked: 'pairingRanked' }
 
 // ---------- nombres ----------
 
+/** @param {Pick<Tournament, 'players'>} tour @param {string} pid */
 function playerName (tour, pid) {
   const p = tour.players.find(x => x.id === pid)
   if (!p) throw new Error(`unknown player ${pid}`)
   return p.name
 }
 
+/** @param {Tournament} tour @param {string[]} ids */
 const sideName = (tour, ids) => ids.map(id => playerName(tour, id)).join(' / ')
 
+/** @param {Tournament} tour @param {string} id */
 function unitName (tour, id) {
   if (!engine.isFixed(tour)) return playerName(tour, id)
   const team = tour.teams.find(x => x.id === id)
@@ -65,8 +107,10 @@ function unitName (tour, id) {
   return sideName(tour, team.players)
 }
 
+/** @param {number} ts */
 const formatDate = ts => new Intl.DateTimeFormat(getLang(), { day: '2-digit', month: '2-digit' }).format(ts)
 
+/** El torneo que se está editando: el borrador, o el abierto. */
 const current = () => draft || repo.active()
 
 // El torneo contra el que se miden las reglas del modal (canchas que caben, duración). Sin
@@ -84,10 +128,11 @@ function rulesTour () {
 // ---------- piezas comunes ----------
 
 // Mientras el store no está listo, las páginas del torneo solo dicen eso.
+/** @param {HTMLElement} page */
 function storeGate (page) {
   if (repo.state.status === 'ready') return false
   page.innerHTML = repo.state.status === 'error'
-    ? `<div class="notice error"><p>${esc(t('storeFailed', { reason: repo.state.error.message }))}</p>
+    ? `<div class="notice error"><p>${esc(t('storeFailed', { reason: reason(repo.state.error) }))}</p>
         <button type="button" class="btn" data-action="retry" data-testid="store-retry">${esc(t('retry'))}</button></div>`
     : `<div class="notice">${esc(t('storeLoading'))}</div>`
   return true
@@ -98,6 +143,7 @@ const emptyState = () => `<div class="empty-state">
   <button type="button" class="btn-primary" data-action="new" data-testid="new-tournament">${esc(t('newTournament'))}</button>
 </div>`
 
+/** @param {string | undefined} action */
 async function commonAction (action) {
   if (action === 'retry') {
     renderAll()
@@ -106,34 +152,37 @@ async function commonAction (action) {
     return true
   }
   if (action === 'new') { startDraft(); return true }
-  if (action === 'go-setup') { ui.goTab('setup'); return true }
-  if (action === 'see-table') { ui.goTab('table'); return true }
+  if (action === 'go-setup') { app().goTab('setup'); return true }
+  if (action === 'see-table') { app().goTab('table'); return true }
   return false
 }
 
 // Re-pintar reemplaza los inputs: se devuelve el foco al que lo tenía.
+/** @param {HTMLElement} page @param {() => void} paint */
 function withFocus (page, paint) {
   const el = document.activeElement
-  const key = el && page.contains(el) ? el.dataset.focusKey : null
-  const sel = key && typeof el.selectionStart === 'number' ? [el.selectionStart, el.selectionEnd] : null
+  const key = el instanceof HTMLElement && page.contains(el) ? el.dataset.focusKey : null
+  const sel = key && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && typeof el.selectionStart === 'number' ? [el.selectionStart, el.selectionEnd] : null
   paint()
   if (!key) return
   const again = page.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)
-  if (!again) return
+  if (!(again instanceof HTMLElement)) return
   again.focus()
-  if (sel && again.type === 'text') again.setSelectionRange(sel[0], sel[1])
+  if (sel && again instanceof HTMLInputElement && again.type === 'text') again.setSelectionRange(sel[0], sel[1])
 }
 
 // ---------- Partidos ----------
 
+/** @param {Tournament} tour @param {Match} m */
 function matchHtml (tour, m) {
-  const value = v => (Number.isInteger(v) ? String(v) : '')
-  const linked = ui.linkedMatchId() === m.id
+  const value = (/** @type {number | null | undefined} */ v) => (Number.isInteger(v) ? String(v) : '')
+  const linked = app().linkedMatchId() === m.id
   const w = engine.outcome(m)
   // Con sets, cada lado anota sets y juegos; sin sets, solo juegos (y la fila entera es
   // la etiqueta de su casilla).
   const withSets = tour.settings.scoring.sets.on
   const tag = withSets ? 'div' : 'label'
+  /** @param {'a' | 'b'} s @param {string} kind @param {number | null | undefined} v @param {string} label */
   const input = (s, kind, v, label) => `<input class="score" type="number" inputmode="numeric" min="0" max="99"
     data-kind="${kind}" data-testid="${kind === 'sets' ? 'sets' : 'score'}-${s}" value="${value(v)}" aria-label="${esc(label)}">`
   return `<div class="match${linked ? ' linked' : ''}" data-match="${m.id}" data-testid="match">
@@ -143,7 +192,7 @@ function matchHtml (tour, m) {
       <button type="button" class="btn-play" data-action="play" data-testid="play-match">${esc(t('play'))}</button>
     </div>
     ${withSets ? `<div class="score-cols" aria-hidden="true"><span>${esc(t('setsShort'))}</span><span>${esc(t('gamesShort'))}</span></div>` : ''}
-    ${['a', 'b'].map(s => `<${tag} class="side${w === s ? ' won' : ''}" data-side="${s}">
+    ${AB.map(s => `<${tag} class="side${w === s ? ' won' : ''}" data-side="${s}">
       <span class="side-name">${esc(sideName(tour, m[s]))}</span>
       ${withSets ? input(s, 'sets', m.sets?.[s], t('setsOf', { name: sideName(tour, m[s]) })) : ''}
       ${input(s, 'games', m.score?.[s], t('gamesOf', { name: sideName(tour, m[s]) }))}
@@ -151,10 +200,15 @@ function matchHtml (tour, m) {
   </div>`
 }
 
+/** @type {Array<'a' | 'b'>} */
+const AB = ['a', 'b']
+
 // El cronómetro de la ronda en juego. Los botones dependen del estado; el tic cambia
 // solo el tiempo mientras el estado no cambie (ver `tick`).
+/** @param {Tournament} tour @param {Round} r */
 function clockHtml (tour, r) {
   const c = engine.clockOf(tour, r, Date.now())
+  /** @param {string} action @param {string} label @param {{ primary?: boolean, disabled?: boolean }} [opts] */
   const btn = (action, label, { primary = false, disabled = false } = {}) =>
     `<button type="button" class="${primary ? 'btn-primary' : 'btn'}" data-action="${action}" data-testid="${action}"${disabled ? ' disabled' : ''}>${esc(t(label))}</button>`
   // Siempre dos botones: el principal cambia con el estado, y lo que no aplica se deshabilita.
@@ -172,16 +226,19 @@ function clockHtml (tour, r) {
   </div>`
 }
 
+/** @param {ClockView} c */
 const clockText = c => (c.state === 'done' ? t('clockDone') : engine.formatClock(c.remainingMs))
 
 // Solo la última ronda se rehace o se quita, y solo sin resultados: con resultados, los
 // botones se ven deshabilitados.
+/** @param {Tournament} tour */
 const roundActions = tour => {
   const off = engine.canRedoLastRound(tour) ? '' : ' disabled'
   return `<button type="button" class="btn-small" data-action="redo" data-testid="redo-round"${off}>${esc(t('redo'))}</button>
      <button type="button" class="btn-small" data-action="drop" data-testid="drop-round"${off}>${esc(t('dropRound'))}</button>`
 }
 
+/** @param {Tournament} tour @param {Round} r @param {number} i */
 function roundHtml (tour, r, i) {
   const last = i === tour.rounds.length - 1
   const rest = r.rest.length
@@ -198,6 +255,7 @@ function roundHtml (tour, r, i) {
   </section>`
 }
 
+/** @param {Tournament} tour */
 function paintProgress (tour) {
   const st = engine.status(tour)
   const est = engine.estimate(tour)
@@ -206,6 +264,7 @@ function paintProgress (tour) {
   $('matchesProgress').textContent = t(approx ? 'progressApprox' : 'progress', { scored: st.scored, total })
 }
 
+/** @param {Tournament} tour */
 function paintNext (tour) {
   const box = $('nextBlock')
   const blocker = engine.nextRoundBlocker(tour)
@@ -238,6 +297,7 @@ function renderMatches () {
   paintMatches(page, tour)
 }
 
+/** @param {HTMLElement} page @param {Tournament} tour */
 function paintMatches (page, tour) {
   // Las rondas en orden y «Armar ronda» debajo: cada ronda nueva se suma al final.
   page.innerHTML = `
@@ -253,6 +313,7 @@ function paintMatches (page, tour) {
 
 // El organizador: compartir el torneo para que otros lo miren. Los dos botones están
 // siempre; «Dejar de compartir», deshabilitado mientras no se comparte.
+/** @param {Tournament} tour */
 function liveBar (tour) {
   const on = live.isSharing(tour)
   const n = live.viewersOf(tour)
@@ -263,21 +324,23 @@ function liveBar (tour) {
   </div>`
 }
 
+/** @param {Tournament} tour */
 async function shareLive (tour) {
   let url
   try {
     url = await live.share(tour)
   } catch (e) {
     console.error('[padel] could not share the tournament:', e)
-    toast(t('liveFailed', { reason: e.message }), 'error')
+    toast(t('liveFailed', { reason: reason(e) }), 'error')
     return
   }
   // La clave del enlace se guarda con el torneo: así sobrevive a recargar.
   repo.save(tour)
   renderMatches()
-  ui.openShare(url, tour.name)
+  app().openShare(url, tour.name)
 }
 
+/** @param {Tournament} tour */
 async function stopLive (tour) {
   const yes = await ask({ title: t('liveStopTitle'), text: t('liveStopText'), ok: t('liveStop'), danger: true })
   if (!yes) return
@@ -286,11 +349,12 @@ async function stopLive (tour) {
   renderMatches()
 }
 
+/** @type {Record<string, string>} */
 const WATCH_TEXT = { connecting: 'watchConnecting', live: 'watchLive', denied: 'watchDenied', 'bad-link': 'watchBadLink', error: 'watchFailed', closed: 'watchClosed' }
 
 // Quien mira: en qué está la conexión, y la salida a la app normal.
 function watchBanner () {
-  const { status, reason, state } = watching
+  const { status, reason, state } = watched()
   const key = status === 'host-offline' ? (state ? 'watchWaiting' : 'watchWaitingEmpty') : WATCH_TEXT[status]
   if (!key) throw new Error(`unknown watch status: ${status}`)
   return `<div class="notice watch-bar ${status}" data-testid="watch-status" data-status="${status}">
@@ -300,14 +364,22 @@ function watchBanner () {
 }
 
 // El torneo que llegó, con todo lo que se toca deshabilitado: es de otro, y solo se mira.
+/**
+ * @param {HTMLElement} page
+ * @param {(page: HTMLElement, tour: Tournament) => void} paint
+ */
 function renderWatched (page, paint) {
-  if (!watching.state) { page.innerHTML = watchBanner(); return }
-  paint(page, watching.state)
-  for (const el of page.querySelectorAll('button:not([data-watch-action]), input')) el.disabled = true
+  const state = watched().state
+  if (!state) { page.innerHTML = watchBanner(); return }
+  paint(page, state)
+  for (const el of findAll(page, 'button:not([data-watch-action]), input')) {
+    if (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) el.disabled = true
+  }
 }
 
 const correctionNoted = new Set() // torneos en los que ya se avisó, en esta sesión
 
+/** @param {string} v */
 function parseScore (v) {
   if (v === '') return null
   const n = Number(v)
@@ -316,16 +388,18 @@ function parseScore (v) {
 
 // Escribir un resultado NO re-pinta la página (se perdería el foco del teclado en el
 // móvil): se toca solo lo que cambia.
+/** @param {HTMLInputElement} input */
 function onScoreInput (input) {
-  const tour = repo.active()
-  const el = input.closest('[data-match]')
+  const tour = need(repo.active(), 'open tournament')
+  const el = up(input, '[data-match]')
+  const matchId = attr(el, 'data-match')
   const kind = input.dataset.kind
-  const [a, b] = [...el.querySelectorAll(`input.score[data-kind="${kind}"]`)].map(x => parseScore(x.value))
-  if (kind === 'sets') engine.setSets(tour, el.dataset.match, a, b)
-  else if (kind === 'games') engine.setScore(tour, el.dataset.match, a, b)
+  const [a, b] = findAll(el, `input.score[data-kind="${kind}"]`, HTMLInputElement).map(x => parseScore(x.value))
+  if (kind === 'sets') engine.setSets(tour, matchId, a, b)
+  else if (kind === 'games') engine.setScore(tour, matchId, a, b)
   else throw new Error(`unknown score kind: ${kind}`)
   repo.save(tour)
-  const m = engine.findMatch(tour, el.dataset.match)
+  const m = need(engine.findMatch(tour, matchId), `match ${matchId}`)
   const w = engine.outcome(m)
   // Corregir una ronda que ya tiene otras después: esas no se vuelven a sortear, y se
   // dice una vez para que nadie espere que cambien.
@@ -333,7 +407,7 @@ function onScoreInput (input) {
     correctionNoted.add(tour.id)
     toast(t('correctionNote'))
   }
-  for (const side of el.querySelectorAll('.side')) side.classList.toggle('won', w === side.dataset.side)
+  for (const side of findAll(el, '.side')) side.classList.toggle('won', w === side.dataset.side)
   paintProgress(tour)
   paintNext(tour)
   const latest = $('matchesPage').querySelector('.rounds > .round:last-child [data-round-actions]')
@@ -341,11 +415,13 @@ function onScoreInput (input) {
   renderTable()
 }
 
+/** @param {Event} e */
 async function onMatchesClick (e) {
-  if (e.target.closest('[data-watch-action]')) return ui.leaveWatch()
-  const b = e.target.closest('[data-action]')
+  if (closest(e, '[data-watch-action]')) return app().leaveWatch()
+  const b = closest(e, '[data-action]')
   if (!b || await commonAction(b.dataset.action)) return
-  const tour = repo.active()
+  const tour = need(repo.active(), 'open tournament')
+  const roundOf = () => attr(up(b, '[data-round]'), 'data-round')
   if (b.dataset.action === 'live-share') return shareLive(tour)
   if (b.dataset.action === 'live-stop') return stopLive(tour)
   switch (b.dataset.action) {
@@ -363,17 +439,17 @@ async function onMatchesClick (e) {
       break
     case 'clock-start':
       prepareAlarm()
-      engine.startClock(tour, b.closest('[data-round]').dataset.round, Date.now())
+      engine.startClock(tour, roundOf(), Date.now())
       break
     case 'clock-resume':
       prepareAlarm()
-      engine.resumeClock(tour, b.closest('[data-round]').dataset.round, Date.now())
+      engine.resumeClock(tour, roundOf(), Date.now())
       break
     case 'clock-pause':
-      engine.pauseClock(tour, b.closest('[data-round]').dataset.round, Date.now())
+      engine.pauseClock(tour, roundOf(), Date.now())
       break
     case 'clock-reset': {
-      const id = b.closest('[data-round]').dataset.round
+      const id = roundOf()
       if (engine.clockOf(tour, engine.findRound(tour, id), Date.now()).state === 'running') {
         const yes = await ask({ title: t('clockResetTitle'), text: t('clockResetText'), ok: t('clockResetOk'), danger: true })
         if (!yes) return
@@ -382,10 +458,11 @@ async function onMatchesClick (e) {
       break
     }
     case 'play': {
-      const m = engine.findMatch(tour, b.closest('[data-match]').dataset.match)
+      const matchId = attr(up(b, '[data-match]'), 'data-match')
+      const m = need(engine.findMatch(tour, matchId), `match ${matchId}`)
       const index = tour.rounds.findIndex(r => r.matches.includes(m))
       const s = tour.settings
-      await ui.playMatch({
+      await app().playMatch({
         tournamentId: tour.id,
         tournamentName: tour.name,
         matchId: m.id,
@@ -407,12 +484,13 @@ async function onMatchesClick (e) {
   renderAll()
   // La ronda nueva queda al final: se baja hasta ella.
   if (b.dataset.action === 'next') {
-    $('matchesPage').querySelector('.rounds > .round:last-child').scrollIntoView({ block: 'start', behavior: 'smooth' })
+    find($('matchesPage'), '.rounds > .round:last-child').scrollIntoView({ block: 'start', behavior: 'smooth' })
   }
 }
 
 // ---------- Tabla ----------
 
+/** @param {number} n */
 const signed = n => (n > 0 ? '+' + n : n < 0 ? '−' + Math.abs(n) : '0')
 
 function renderTable () {
@@ -424,11 +502,13 @@ function renderTable () {
   paintTable(page, tour)
 }
 
+/** @param {HTMLElement} page @param {Tournament} tour */
 function paintTable (page, tour) {
   const rows = engine.standings(tour)
   const finished = engine.status(tour).finished
   const sets = tour.settings.scoring.sets.on
-  const rank = i => (finished && i < 3 ? ['🥇', '🥈', '🥉'][i] : String(i + 1))
+  const rank = (/** @type {number} */ i) => (finished && i < 3 ? ['🥇', '🥈', '🥉'][i] : String(i + 1))
+  /** @param {string} label @param {string} title */
   const head = (label, title) => `<th scope="col"><abbr title="${esc(t(title))}">${esc(t(label))}</abbr></th>`
   page.innerHTML = `${watching ? watchBanner() : ''}
     <header class="t-head"><h2 class="t-name">${esc(tour.name)}</h2>
@@ -449,14 +529,16 @@ function paintTable (page, tour) {
 }
 
 // «1 por juego · 3 por partido ganado»: lo encendido, con sus puntos.
+/** @param {Settings} s */
 const scoringSummary = s => engine.SCORE_KINDS
   .filter(k => s.scoring[k].on)
   .map(k => t('pointsPer_' + k, { n: s.scoring[k].points }))
   .join(' · ')
 
+/** @param {Event} e */
 async function onTableClick (e) {
-  if (e.target.closest('[data-watch-action]')) return ui.leaveWatch()
-  const b = e.target.closest('[data-action]')
+  if (closest(e, '[data-watch-action]')) return app().leaveWatch()
+  const b = closest(e, '[data-action]')
   if (b && !(await commonAction(b.dataset.action))) throw new Error(`unknown action: ${b.dataset.action}`)
 }
 
@@ -466,6 +548,12 @@ async function onTableClick (e) {
 // opciones y su explicación. `editor` es una función: solo se pinta la que está abierta.
 // `warn`: la regla se puede guardar así, pero no se va a cumplir tal cual; va en rojo y
 // `note` dice qué pasará.
+/**
+ * @param {string} key
+ * @param {string} text
+ * @param {() => string} editor
+ * @param {{ editable?: boolean, note?: string, warn?: boolean }} [opts]
+ */
 function rule (key, text, editor, { editable = true, note = '', warn = false } = {}) {
   const open = editable && openRule === key
   const label = t(LABELS[key])
@@ -483,11 +571,25 @@ function rule (key, text, editor, { editable = true, note = '', warn = false } =
   </div>`
 }
 
+/**
+ * @param {string} name
+ * @param {Array<[string, string]>} options [valor, clave del texto]
+ * @param {string} value
+ * @param {boolean} [disabled]
+ */
 const seg = (name, options, value, disabled = false) => `<div class="seg" role="group">${options.map(([v, label]) =>
   `<button type="button" class="seg-btn${v === value ? ' on' : ''}" data-seg="${name}" data-value="${v}"
     aria-pressed="${v === value}"${disabled ? ' disabled' : ''} data-testid="${name}-${v}">${esc(t(label))}</button>`).join('')}</div>`
 
 // `disabled`: el contador se ve pero no se toca (su valor no aplica ahora).
+/**
+ * @param {string} name
+ * @param {number} value
+ * @param {string} shown
+ * @param {[number, number]} [range]
+ * @param {number} [step]
+ * @param {boolean} [disabled]
+ */
 function stepper (name, value, shown, [min, max] = RANGES[name], step = STEPS[name] || 1, disabled = false) {
   return `<div class="stepper${disabled ? ' off' : ''}">
     <button type="button" class="step" data-step="${name}" data-delta="${-step}"${disabled || value <= min ? ' disabled' : ''} aria-label="−${step}" data-testid="${name}-minus">−</button>
@@ -498,6 +600,7 @@ function stepper (name, value, shown, [min, max] = RANGES[name], step = STEPS[na
 
 // Lo que suma en la tabla: interruptores que se combinan, cada uno con sus puntos. La
 // última encendida no se puede apagar (queda deshabilitada).
+/** @param {Settings} s */
 function scoringBody (s) {
   const on = engine.SCORE_KINDS.filter(k => s.scoring[k].on)
   return `<div class="scoring">${engine.SCORE_KINDS.map(k => {
@@ -511,6 +614,7 @@ function scoringBody (s) {
 }
 
 // Los dos valores a la vista; el del modo que no está elegido, deshabilitado.
+/** @param {Settings} s */
 function matchEndBody (s) {
   const time = s.matchEnd === 'time'
   return seg('matchEnd', [['time', 'matchEndTime'], ['games', 'matchEndGames']], s.matchEnd) +
@@ -518,6 +622,7 @@ function matchEndBody (s) {
     `<div class="row">${stepper('gamesPerMatch', s.gamesPerMatch, s.gamesPerMatch ? String(s.gamesPerMatch) : t('free'), undefined, undefined, time)}<span class="unit">${esc(tn('unit_games', s.gamesPerMatch))}</span></div>`
 }
 
+/** @param {Settings} s */
 function matchEndSummary (s) {
   if (s.matchEnd === 'time') return t('matchEndSummaryTime', { n: s.matchMinutes })
   if (s.matchEnd === 'games') return s.gamesPerMatch ? tn('matchEndSummaryGames', s.gamesPerMatch) : t('matchEndSummaryFree')
@@ -527,6 +632,7 @@ function matchEndSummary (s) {
 // Más canchas de las que llenan los jugadores se pueden poner (son las del club), pero
 // se juega en las que caben: se marca en rojo y se dice. '' si no sobran. Con menos de
 // una cancha llena no se avisa aquí: ya lo dice «Empezar».
+/** @param {TourLike} tour @param {Settings} s */
 function courtsOver (tour, s) {
   if (s.courtsMode === 'auto') return '' // en «Auto» salen justo las que caben
   const probe = { ...tour, settings: s }
@@ -536,6 +642,7 @@ function courtsOver (tour, s) {
 }
 
 // Las canchas en una frase: «Auto · jugadores/4 · 2 canchas», o «3 canchas» si son fijas.
+/** @param {TourLike} tour @param {Settings} s */
 function courtsSummary (tour, s) {
   if (s.courtsMode !== 'auto') return tn('courtsCount', s.courts)
   const probe = { ...tour, settings: s }
@@ -545,6 +652,7 @@ function courtsSummary (tour, s) {
 }
 
 // «Auto» o «Fijo». En «Auto» el contador se ve deshabilitado con las canchas que salen.
+/** @param {TourLike} tour @param {Settings} s */
 function courtsEditor (tour, s) {
   const auto = s.courtsMode === 'auto'
   const max = engine.maxCourts({ ...tour, settings: s })
@@ -554,6 +662,7 @@ function courtsEditor (tour, s) {
 }
 
 // «≈ 7 partidos · 4 rondas · 80 min» con estas reglas y los jugadores de este torneo.
+/** @param {TourLike} tour @param {Settings} s */
 function estimateText (tour, s) {
   const est = engine.estimate({ ...tour, settings: s })
   if (!est) return ''
@@ -562,6 +671,7 @@ function estimateText (tour, s) {
 
 // «Juegan con todos» / «Todos contra todos» no lleva número: sale de los jugadores del torneo, así
 // que el contador se ve deshabilitado con los partidos que le tocan a cada uno.
+/** @param {TourLike} tour @param {Settings} s @param {string} estimateText */
 function limitEditor (tour, s, estimateText) {
   const everyone = s.limitType === 'everyone'
   const each = everyone ? engine.everyoneMatchesEach({ ...tour, settings: s }) : null
@@ -572,6 +682,7 @@ function limitEditor (tour, s, estimateText) {
 }
 
 // La duración en una frase: «3 partidos cada uno», «Juegan con todos · 7 partidos cada uno».
+/** @param {TourLike} tour @param {Settings} s */
 function limitSummary (tour, s) {
   if (s.limitType !== 'everyone') return `${s.limitValue} ${tn('unit_' + s.limitType, s.limitValue)}`
   const name = t('limitEveryone_' + s.partners)
@@ -579,15 +690,19 @@ function limitSummary (tour, s) {
   return each == null ? name : `${name} · ${each} ${tn('unit_perPlayer', each)}`
 }
 
+/** @param {Tournament} tour @param {string} pid */
 const nameInput = (tour, pid) => `<input class="input roster-name" data-rename="${pid}" data-focus-key="rename-${pid}"
   maxlength="24" autocomplete="off" value="${esc(playerName(tour, pid))}" aria-label="${esc(t('playerPlaceholder'))}">`
 
+/** @param {Player | Team} u @param {string} kind */
 const unitButton = (u, kind) => u.active
   ? `<button type="button" class="icon-btn" data-action="remove-${kind}" aria-label="${esc(t('remove'))}" data-testid="remove-${kind}">✕</button>`
   : `<span class="tag">${esc(t('retired'))}</span>
      <button type="button" class="btn-small" data-action="restore" data-testid="restore">${esc(t('restore'))}</button>`
 
+/** @param {Tournament} tour */
 function rosterHtml (tour) {
+  /** @param {string} name @param {string} key */
   const addInput = (name, key) => `<input class="input" name="${name}" data-focus-key="${key}" placeholder="${esc(t('playerPlaceholder'))}"
     maxlength="24" autocomplete="off" enterkeyhint="next" data-testid="${key}">`
   if (engine.isFixed(tour)) {
@@ -620,22 +735,27 @@ function rosterHtml (tour) {
 // Los de la app primero y después los del usuario, en el orden en que se crearon.
 // Una sola regla de fábrica, «Default» (dueño, 2026-09-15), y después los sets del usuario
 // en el orden en que se crearon.
+/** @returns {RulesetLike[]} */
 const rulesets = () => [...engine.builtinRulesets(), ...repo.state.rulesets.slice().sort((a, b) => a.createdAt - b.createdAt)]
 
 // Lo que activa un set, en fichas cortas. La de canchas va en rojo si con los jugadores
 // de este torneo sobran canchas.
+/** @param {TourLike} tour @param {Settings} s */
 function rulesChips (tour, s) {
   const over = Boolean(courtsOver(tour, s))
-  return [
+  /** @type {Array<[string, boolean?]>} */
+  const chips = [
     [t('partnersSummary_' + s.partners)],
     [t('pairingSummary_' + s.pairing)],
     [courtsSummary(tour, s), over],
     [limitSummary(tour, s)],
     [scoringSummary(s)],
     [matchEndSummary(s)]
-  ].map(([text, warn]) => `<span${warn ? ' class="warn-text"' : ''}>${esc(text)}</span>`).join('')
+  ]
+  return chips.map(([text, warn]) => `<span${warn ? ' class="warn-text"' : ''}>${esc(text)}</span>`).join('')
 }
 
+/** @param {TourLike} tour @param {RulesetLike} set @param {boolean} selected */
 function rulesetOption (tour, set, selected) {
   const blocked = !selected && !engine.canApplyRules(tour, set.settings)
   const name = set.name
@@ -653,6 +773,7 @@ function rulesetOption (tour, set, selected) {
 
 // Elegir uno solo. Un torneo cuyo set ya no existe (se borró, o es de antes de los sets)
 // conserva sus reglas: aparecen como una opción más, la elegida.
+/** @param {Tournament} tour */
 function rulesChoiceHtml (tour) {
   const sets = rulesets()
   const own = sets.some(x => x.id === tour.rulesetId)
@@ -679,7 +800,13 @@ function rulesChoiceHtml (tour) {
 // «Guardar como nueva» sirve siempre. El nombre es el de las reglas elegidas, tal cual: lo
 // que se está haciendo es editarlas. Solo al guardarlas como nueva, si el nombre no se
 // cambió, se le añade «(copia)» (ver `saveRuleset`).
+/**
+ * @param {RulesetLike | null | undefined} set
+ * @param {Settings} settings
+ * @returns {RuleForm}
+ */
 function formFrom (set, settings) {
+  /** @type {RuleForm['source']} */
   const source = !set ? 'own' : set.builtin ? 'builtin' : 'set'
   const name = set ? set.name : t('rulesetOwn')
   return {
@@ -692,13 +819,15 @@ function formFrom (set, settings) {
 }
 
 // «Nombre (copia)», o «Nombre (copia 2)», «(copia 3)»… si esa ya existe.
+/** @param {string} base */
 function copyName (base) {
-  const taken = n => rulesets().some(x => x.name.toLowerCase() === n.toLowerCase())
+  const taken = (/** @type {string} */ n) => rulesets().some(x => x.name.toLowerCase() === n.toLowerCase())
   let name = t('rulesetCopyName', { name: base })
   for (let n = 2; taken(name); n++) name = t('rulesetCopyNameN', { name: base, n })
   return name
 }
 
+/** @param {Pick<Tournament, 'rulesetId' | 'settings'>} tour */
 function formFor (tour) {
   if (!ruleForm) ruleForm = formFrom(rulesets().find(x => x.id === tour.rulesetId), tour.settings)
   return ruleForm
@@ -706,10 +835,12 @@ function formFor (tour) {
 
 // Los OTROS torneos que usan el set del formulario. Guardarlo encima los dejaría apuntando a
 // unas reglas que no son las que jugaron: con alguno, solo se guarda como nuevo.
+/** @param {RuleForm} f */
 const usedByOthers = f => (f.source === 'set'
   ? repo.state.list.filter(x => x.rulesetId === f.baseId && x !== current()).length
   : 0)
 
+/** @param {Tournament} tour */
 function rulesFormHtml (tour) {
   const f = formFor(tour)
   const s = f.settings
@@ -719,6 +850,7 @@ function rulesFormHtml (tour) {
   const others = usedByOthers(f)
   // Reglas que chocan: se pueden elegir, pero se marcan en rojo con el porqué y no se guarda.
   const conflicts = engine.settingsConflicts(s)
+  /** @param {string} key @returns {{ note?: string, warn?: boolean }} */
   const clash = key => (conflicts.includes(key)
     ? { note: t('conflictRankedEveryone', { limit: t('limitEveryone_' + s.partners) }), warn: true }
     : {})
@@ -741,6 +873,7 @@ function rulesFormHtml (tour) {
   </section>`
 }
 
+/** @param {Tournament} tour */
 function formHtml (tour) {
   const isDraft = tour === draft
   const blocker = engine.nextRoundBlocker(tour)
@@ -811,6 +944,7 @@ const rulesOpen = () => $('modalRules').classList.contains('open')
 const formHost = () => $(rulesOpen() ? 'rulesPage' : 'rulesTabPage')
 
 // ¿El formulario está sobre este set? ('' son las reglas propias del torneo.)
+/** @param {string} id */
 function editing (id) {
   const f = formFor(rulesTour())
   return id ? f.baseId === id : f.source === 'own'
@@ -818,8 +952,10 @@ function editing (id) {
 
 // Los sets guardados, para elegir cuál se edita (no cuál usa el torneo: eso es Torneo), y
 // el ✕ para borrar los del usuario.
+/** @param {Tournament} tour */
 function rulesListHtml (tour) {
   const sets = rulesets()
+  /** @type {RulesetLike[]} */
   const withOwn = current() && !sets.some(x => x.id === tour.rulesetId)
     ? [{ id: '', name: t('rulesetOwn'), settings: tour.settings }, ...sets]
     : sets
@@ -864,6 +1000,7 @@ function closeRules () {
 
 // El borrador solo re-pinta su página (y el modal de reglas); un torneo abierto se guarda y
 // re-pinta todo.
+/** @param {Tournament} tour */
 function commit (tour) {
   if (tour === draft) {
     renderSetup()
@@ -875,7 +1012,7 @@ function commit (tour) {
 }
 
 // Con «Mis torneos» encima, el torneo nuevo o el elegido puede quedar fuera de la vista.
-const scrollToTournament = () => $('setupPage').querySelector('.t-head').scrollIntoView({ block: 'start', behavior: 'smooth' })
+const scrollToTournament = () => find($('setupPage'), '.t-head').scrollIntoView({ block: 'start', behavior: 'smooth' })
 
 function startDraft () {
   // Arranca con «Default», la regla de fábrica.
@@ -883,12 +1020,17 @@ function startDraft () {
   draft = engine.createTournament({ name: t('defaultTournamentName', { date: formatDate(Date.now()) }), settings: base.settings, rulesetId: base.id })
   openRule = null
   ruleForm = null
-  ui.goTab('setup')
+  app().goTab('setup')
   scrollToTournament()
 }
 
 // Pone unas reglas en el torneo. Si cambian el tipo de parejas y ya hay rondas, se
 // pregunta (se vuelven a sortear). false si no se aplicaron.
+/**
+ * @param {Tournament} tour
+ * @param {Settings} settings
+ * @param {string | null} rulesetId
+ */
 async function useRules (tour, settings, rulesetId) {
   if (!engine.canApplyRules(tour, settings)) return false
   if (settings.partners !== tour.settings.partners && tour.rounds.length) {
@@ -901,6 +1043,7 @@ async function useRules (tour, settings, rulesetId) {
 }
 
 // Elegir un set: sus reglas se copian al torneo. Editarlo es el ✎ de su fila (el modal).
+/** @param {Tournament} tour @param {string | undefined} id */
 async function selectRuleset (tour, id) {
   const set = id ? rulesets().find(x => x.id === id) : null
   if (id && !set) throw new Error(`unknown ruleset ${id}`)
@@ -909,12 +1052,14 @@ async function selectRuleset (tour, id) {
 }
 
 // El nombre hace falta y no se repite: en la lista, dos opciones iguales no se distinguen.
+/** @param {string} name @param {string | null} exceptId */
 function nameProblem (name, exceptId) {
   if (!name) return 'rulesetNeedsName'
   const taken = rulesets().some(x => x.id !== exceptId && x.name.toLowerCase() === name.toLowerCase())
   return taken ? 'rulesetNameTaken' : null
 }
 
+/** @param {string} key */
 function showNameProblem (key) {
   openRule = 'rulesetName'
   renderRules()
@@ -922,13 +1067,14 @@ function showNameProblem (key) {
   toast(t(key), 'error')
 }
 
+/** @param {UserRuleset} set */
 async function storeRuleset (set) {
   try {
     await repo.saveRuleset(set)
     return true
   } catch (e) {
     console.error('[padel] could not save the rules:', e)
-    toast(t('saveFailed', { reason: e.message }), 'error')
+    toast(t('saveFailed', { reason: reason(e) }), 'error')
     return false
   }
 }
@@ -937,7 +1083,7 @@ async function storeRuleset (set) {
 // se guarda.
 async function saveRuleset () {
   const tour = current()
-  const f = ruleForm
+  const f = need(ruleForm, 'rules form')
   // Se clona ahora: si el nombre sigue siendo el de las reglas de las que partió, la nueva
   // lleva «(copia)» para no confundirse con ellas.
   const typed = f.name.trim()
@@ -964,15 +1110,17 @@ async function saveRuleset () {
 // no se guarda encima: el botón está deshabilitado y queda «Guardar nueva».
 async function updateRuleset () {
   const tour = current()
-  const f = ruleForm
+  const f = need(ruleForm, 'rules form')
   if (f.source === 'builtin') throw new Error('the built-in rules cannot be changed')
   if (usedByOthers(f)) throw new Error(`ruleset ${f.baseId} is used by other tournaments`)
   if (f.source === 'own') {
-    if (!engine.canApplyRules(tour, f.settings)) return toast(t('rulesetBlocked'), 'error')
-    if (!(await useRules(tour, f.settings, tour.rulesetId))) return
+    // Las reglas propias solo se ofrecen con un torneo abierto.
+    const own = need(tour, 'tournament with its own rules')
+    if (!engine.canApplyRules(own, f.settings)) return toast(t('rulesetBlocked'), 'error')
+    if (!(await useRules(own, f.settings, own.rulesetId))) return
     openRule = null
     closeRules()
-    commit(tour)
+    commit(own)
     return toast(t('rulesetOwnUpdated'))
   }
   const set = repo.state.rulesets.find(x => x.id === f.baseId)
@@ -982,9 +1130,9 @@ async function updateRuleset () {
   if (problem) return showNameProblem(problem)
   const next = { ...set, name, settings: structuredClone(f.settings) }
   const inUse = tour?.rulesetId === set.id
-  if (inUse && !engine.canApplyRules(tour, next.settings)) return toast(t('rulesetBlocked'), 'error')
+  if (tour && inUse && !engine.canApplyRules(tour, next.settings)) return toast(t('rulesetBlocked'), 'error')
   if (!(await storeRuleset(next))) return
-  if (inUse) await useRules(tour, next.settings, next.id)
+  if (tour && inUse) await useRules(tour, next.settings, next.id)
   openRule = null
   closeRules()
   if (tour) commit(tour)
@@ -992,6 +1140,7 @@ async function updateRuleset () {
   toast(t('rulesetUpdated', { name }))
 }
 
+/** @param {string} id */
 async function deleteRuleset (id) {
   const set = repo.state.rulesets.find(x => x.id === id)
   if (!set) throw new Error(`unknown ruleset ${id}`)
@@ -1001,7 +1150,7 @@ async function deleteRuleset (id) {
     await repo.removeRuleset(id)
   } catch (e) {
     console.error('[padel] could not delete the rules:', e)
-    toast(t('saveFailed', { reason: e.message }), 'error')
+    toast(t('saveFailed', { reason: reason(e) }), 'error')
     return
   }
   // Si el formulario estaba sobre ese set, vuelve a partir de las reglas del torneo: si no,
@@ -1011,7 +1160,7 @@ async function deleteRuleset (id) {
 }
 
 async function startTournament () {
-  const tour = draft
+  const tour = need(draft, 'tournament draft')
   const r = engine.generateRound(tour)
   if (!r) throw new Error(`cannot start the tournament: ${engine.nextRoundBlocker(tour)}`)
   tour.rounds.push(r)
@@ -1019,9 +1168,10 @@ async function startTournament () {
   repo.save(tour)
   await repo.setActive(tour.id)
   renderAll()
-  ui.goTab('matches')
+  app().goTab('matches')
 }
 
+/** @param {Tournament} tour */
 async function deleteTournament (tour) {
   const yes = await ask({
     title: t('deleteTournamentTitle'),
@@ -1038,54 +1188,84 @@ async function deleteTournament (tour) {
 
 // Las opciones de las reglas editan el FORMULARIO (el set nuevo), nunca el torneo: al
 // torneo solo llegan reglas guardándolas o eligiendo un set.
+/** Las reglas que se eligen con botones (`seg`). */
+const SEG_FIELDS = ['partners', 'pairing', 'courtsMode', 'limitType', 'matchEnd']
+/** Las reglas que se cuentan con − / + (`stepper`). @type {ReadonlyArray<'courts' | 'limitValue' | 'gamesPerMatch' | 'matchMinutes'>} */
+const STEP_FIELDS = ['courts', 'limitValue', 'gamesPerMatch', 'matchMinutes']
+
+/** @param {string} name @param {string} value */
 function onSeg (name, value) {
-  formFor(rulesTour()).settings[name] = value
+  if (!SEG_FIELDS.includes(name)) throw new Error(`unknown rule option: ${name}`)
+  // Lo que no cuadre lo para checkSettings al guardar.
+  Object.assign(formFor(rulesTour()).settings, { [name]: value })
   renderRules()
 }
 
+/** @param {string} name @param {number} delta */
 function onStep (name, delta) {
   const s = formFor(rulesTour()).settings
+  /** @param {number} v @param {[number, number]} range */
   const clamp = (v, [min, max]) => Math.min(max, Math.max(min, v))
   if (name.startsWith('points-')) {
-    const kind = s.scoring[name.slice('points-'.length)]
+    const kindName = name.slice('points-'.length)
+    const k = need(engine.SCORE_KINDS.find(x => x === kindName), `scoring kind ${kindName}`)
+    const kind = s.scoring[k]
     kind.points = clamp(kind.points + delta, RANGES.points)
   } else {
-    s[name] = clamp(s[name] + delta, RANGES[name])
+    const field = need(STEP_FIELDS.find(x => x === name), `rule counter ${name}`)
+    s[field] = clamp(s[field] + delta, RANGES[field])
   }
   renderRules()
 }
 
-function onAdd (form) {
-  const tour = current()
-  const page = $('setupPage')
-  if (form.dataset.form === 'player') {
-    const name = form.elements.name.value.trim()
-    if (!name) return form.elements.name.focus()
-    engine.addPlayer(tour, name)
-    commit(tour)
-    page.querySelector('[data-focus-key="add-player"]').focus()
-    return
-  }
-  const a = form.elements.a.value.trim()
-  const b = form.elements.b.value.trim()
-  if (!a) return form.elements.a.focus()
-  if (!b) return form.elements.b.focus()
-  engine.addTeam(tour, a, b)
-  commit(tour)
-  page.querySelector('[data-focus-key="add-team-a"]').focus()
+/**
+ * El campo `name` del formulario.
+ * @param {HTMLFormElement} form
+ * @param {string} name
+ */
+function field (form, name) {
+  const el = form.elements.namedItem(name)
+  if (!(el instanceof HTMLInputElement)) throw new Error(`missing form field ${name}`)
+  return el
 }
 
+/** @param {HTMLFormElement} form */
+function onAdd (form) {
+  const tour = need(current(), 'tournament being edited')
+  const page = $('setupPage')
+  if (form.dataset.form === 'player') {
+    const input = field(form, 'name')
+    const name = input.value.trim()
+    if (!name) return input.focus()
+    engine.addPlayer(tour, name)
+    commit(tour)
+    find(page, '[data-focus-key="add-player"]').focus()
+    return
+  }
+  const inputA = field(form, 'a')
+  const inputB = field(form, 'b')
+  const a = inputA.value.trim()
+  const b = inputB.value.trim()
+  if (!a) return inputA.focus()
+  if (!b) return inputB.focus()
+  engine.addTeam(tour, a, b)
+  commit(tour)
+  find(page, '[data-focus-key="add-team-a"]').focus()
+}
+
+/** @param {Event} e */
 async function onSetupClick (e) {
-  const edit = e.target.closest('[data-edit]')
+  const edit = closest(e, '[data-edit]')
   if (edit) {
-    openRule = openRule === edit.dataset.edit ? null : edit.dataset.edit
+    const which = attr(edit, 'data-edit')
+    openRule = openRule === which ? null : which
     renderSetup()
     if (openRule === 'name') $('tourName').focus()
     return
   }
-  const option = e.target.closest('[data-ruleset]')
-  if (option) return selectRuleset(current(), option.dataset.ruleset)
-  const b = e.target.closest('[data-action]')
+  const option = closest(e, '[data-ruleset]')
+  if (option) return selectRuleset(need(current(), 'tournament being edited'), option.dataset.ruleset)
+  const b = closest(e, '[data-action]')
   if (!b || await commonAction(b.dataset.action)) return
   const tour = current()
   switch (b.dataset.action) {
@@ -1093,29 +1273,33 @@ async function onSetupClick (e) {
     case 'cancel-draft':
       draft = null
       return renderSetup()
-    case 'delete': return deleteTournament(repo.active())
+    case 'delete': return deleteTournament(need(repo.active(), 'open tournament'))
     case 'delete-other':
-      return deleteTournament(repo.state.list.find(x => x.id === b.closest('[data-tournament]').dataset.tournament))
-    case 'edit-ruleset': return openRules(b.dataset.rulesetId)
+    {
+      const id = attr(up(b, '[data-tournament]'), 'data-tournament')
+      return deleteTournament(need(repo.state.list.find(x => x.id === id), `tournament ${id}`))
+    }
+    case 'edit-ruleset': return openRules(attr(b, 'data-ruleset-id'))
     case 'open':
       // Se queda en Torneo: el elegido se edita aquí mismo (dueño, 2026-09-15).
       draft = null
       openRule = null
       ruleForm = null
-      await repo.setActive(b.closest('[data-tournament]').dataset.tournament)
+      await repo.setActive(attr(up(b, '[data-tournament]'), 'data-tournament'))
       resumeLive()
       renderAll()
       return scrollToTournament()
     case 'remove-player':
-      engine.removePlayer(tour, b.closest('[data-player]').dataset.player)
-      return commit(tour)
+      engine.removePlayer(need(tour, 'tournament being edited'), attr(up(b, '[data-player]'), 'data-player'))
+      return commit(need(tour, 'tournament being edited'))
     case 'remove-team':
-      engine.removeTeam(tour, b.closest('[data-team]').dataset.team)
-      return commit(tour)
+      engine.removeTeam(need(tour, 'tournament being edited'), attr(up(b, '[data-team]'), 'data-team'))
+      return commit(need(tour, 'tournament being edited'))
     case 'restore': {
-      const row = b.closest('[data-player], [data-team]')
-      engine.restoreUnit(tour, row.dataset.player || row.dataset.team)
-      return commit(tour)
+      const row = up(b, '[data-player], [data-team]')
+      const id = need(row.dataset.player || row.dataset.team, 'unit id of the row')
+      engine.restoreUnit(need(tour, 'tournament being edited'), id)
+      return commit(need(tour, 'tournament being edited'))
     }
     default:
       throw new Error(`unknown action: ${b.dataset.action}`)
@@ -1124,9 +1308,10 @@ async function onSetupClick (e) {
 
 // La pestaña Reglas y el modal: cada regla se abre aparte, y las opciones cambian el
 // formulario. En la pestaña, además, se elige qué set se edita y se borran.
+/** @param {Event} e */
 async function onRulesClick (e) {
-  if (e.target.closest('[data-watch-action]')) return ui.leaveWatch()
-  const pick = e.target.closest('[data-pick-set]')
+  if (closest(e, '[data-watch-action]')) return app().leaveWatch()
+  const pick = closest(e, '[data-pick-set]')
   if (pick) {
     const id = pick.dataset.pickSet
     const set = id ? rulesets().find(x => x.id === id) : null
@@ -1135,73 +1320,82 @@ async function onRulesClick (e) {
     openRule = null
     return renderRules()
   }
-  const edit = e.target.closest('[data-edit]')
+  const edit = closest(e, '[data-edit]')
   if (edit) {
-    openRule = openRule === edit.dataset.edit ? null : edit.dataset.edit
+    const which = attr(edit, 'data-edit')
+    openRule = openRule === which ? null : which
     renderRules()
     if (openRule === 'rulesetName') $('rulesetName').focus()
     return
   }
-  const toggle = e.target.closest('[data-toggle-scoring]')
+  const toggle = closest(e, '[data-toggle-scoring]')
   if (toggle) {
     // toggleScoring trabaja sobre un torneo; el formulario tiene la misma forma de ajustes.
     const f = formFor(rulesTour())
-    const kind = toggle.dataset.toggleScoring
+    const kindName = toggle.dataset.toggleScoring
+    const kind = need(engine.SCORE_KINDS.find(x => x === kindName), `scoring kind ${kindName}`)
     engine.toggleScoring({ settings: f.settings }, kind, !f.settings.scoring[kind].on)
     return renderRules()
   }
-  const segBtn = e.target.closest('[data-seg]')
-  if (segBtn) return onSeg(segBtn.dataset.seg, segBtn.dataset.value)
-  const step = e.target.closest('[data-step]')
-  if (step) return onStep(step.dataset.step, Number(step.dataset.delta))
-  const b = e.target.closest('[data-action]')
+  const segBtn = closest(e, '[data-seg]')
+  if (segBtn) return onSeg(attr(segBtn, 'data-seg'), attr(segBtn, 'data-value'))
+  const step = closest(e, '[data-step]')
+  if (step) return onStep(attr(step, 'data-step'), Number(step.dataset.delta))
+  const b = closest(e, '[data-action]')
   if (!b || await commonAction(b.dataset.action)) return
   if (b.dataset.action === 'save-ruleset') return saveRuleset()
   if (b.dataset.action === 'update-ruleset') return updateRuleset()
-  if (b.dataset.action === 'delete-ruleset') return deleteRuleset(b.dataset.rulesetId)
+  if (b.dataset.action === 'delete-ruleset') return deleteRuleset(attr(b, 'data-ruleset-id'))
   throw new Error(`unknown action: ${b.dataset.action}`)
 }
 
 // El nombre del set se guarda en el formulario al escribir, sin re-pintar (movería el foco).
+/** @param {Event} e */
 function onRulesInput (e) {
   const el = e.target
-  if (el.dataset.field !== 'rulesetName') return
+  if (!(el instanceof HTMLInputElement) || el.dataset.field !== 'rulesetName') return
   formFor(rulesTour()).name = el.value
-  formHost().querySelector('[data-testid="rule-rulesetName-text"]').textContent = el.value
+  find(formHost(), '[data-testid="rule-rulesetName-text"]').textContent = el.value
 }
 
 // Nombres: se guardan al escribir, sin re-pintar (re-pintar movería el foco).
+/** @param {Event} e */
 function onSetupInput (e) {
   const el = e.target
+  if (!(el instanceof HTMLInputElement)) return
   const tour = current()
   if (el.dataset.field === 'name') {
-    tour.name = el.value
+    need(tour, 'tournament being edited').name = el.value
     // Sin re-pintar (se perdería el foco): se actualiza a mano el texto de la regla.
-    $('setupPage').querySelector('[data-testid="rule-name-text"]').textContent = el.value
+    find($('setupPage'), '[data-testid="rule-name-text"]').textContent = el.value
   } else if (el.dataset.rename) {
     const name = el.value.trim()
     if (!name) return // vacío mientras se reescribe: se queda el nombre anterior
-    tour.players.find(p => p.id === el.dataset.rename).name = name
+    const pid = el.dataset.rename
+    need(need(tour, 'tournament being edited').players.find(p => p.id === pid), `player ${pid}`).name = name
   } else {
     return
   }
-  if (tour !== draft) repo.save(tour)
+  if (tour && tour !== draft) repo.save(tour)
 }
 
+/** @param {Event} e */
 function onSetupChange (e) {
   const el = e.target
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return
   if (el.dataset.historyPeriod !== undefined) {
     historyPeriod = el.value
     try { sessionStorage.setItem(PERIOD_KEY, historyPeriod) } catch { /* modo privado */ }
     return renderSetup()
   }
   if (!el.dataset.rename) return
-  if (!el.value.trim()) el.value = playerName(current(), el.dataset.rename)
+  if (!el.value.trim()) el.value = playerName(need(current(), 'tournament being edited'), el.dataset.rename)
 }
 
 // ---------- API ----------
 
 /** Entrar en modo «mirar» (lo llama el arranque con un enlace `#watch=`). */
+/** @param {Watching} w */
 export function setWatching (w) { watching = w }
 
 /**
@@ -1210,10 +1404,10 @@ export function setWatching (w) { watching = w }
  */
 export function resumeLive () {
   const tour = repo.active()
-  if (watching || !live.isSharing(tour)) return
+  if (watching || !tour || !live.isSharing(tour)) return
   live.share(tour).then(() => refreshLive()).catch(e => {
     console.error('[padel] could not resume sharing:', e)
-    toast(t('liveFailed', { reason: e.message }), 'error')
+    toast(t('liveFailed', { reason: reason(e) }), 'error')
   })
 }
 
@@ -1235,6 +1429,7 @@ export function renderAll () {
 /**
  * Abrir el modal de reglas, desde cualquier pestaña. Sin `rulesetId`, con las reglas del
  * torneo abierto; con uno, con ese set ('' son las reglas propias del torneo).
+ * @param {string} [rulesetId]
  */
 export function openRules (rulesetId) {
   if (watching) throw new Error('the rules cannot be edited while watching')
@@ -1253,6 +1448,10 @@ export function openRules (rulesetId) {
 }
 
 // games: [izquierda, derecha]; sets: igual, o null si el partido no contaba sets.
+/**
+ * @param {LinkedResult} result
+ * @returns {boolean} false si no se pudo (ya se dijo por qué)
+ */
 export function saveLinkedResult ({ link, games, sets }) {
   if (repo.state.status !== 'ready') {
     toast(t('storeNotReady'), 'error')
@@ -1260,7 +1459,7 @@ export function saveLinkedResult ({ link, games, sets }) {
   }
   const tour = repo.state.list.find(x => x.id === link.tournamentId)
   const m = tour && engine.findMatch(tour, link.matchId)
-  if (!m) {
+  if (!tour || !m) {
     toast(t('linkedGone'), 'error')
     return false
   }
@@ -1272,18 +1471,25 @@ export function saveLinkedResult ({ link, games, sets }) {
 
 // El cronómetro del partido que está en el marcador. null mientras el almacén no está
 // listo o si la ronda ya no existe: el marcador no enseña cuenta atrás.
+/**
+ * @param {MatchLink} link
+ * @param {number} now
+ * @returns {ClockView | null}
+ */
 export function clockForLink (link, now) {
   if (repo.state.status !== 'ready') return null
   const tour = repo.state.list.find(x => x.id === link.tournamentId)
   const round = tour && tour.rounds.find(r => r.id === link.roundId)
-  return round ? engine.clockOf(tour, round, now) : null
+  return tour && round ? engine.clockOf(tour, round, now) : null
 }
 
 // El tic de los cronómetros. Pinta el tiempo sin re-pintar la página (se perdería el foco
 // de un resultado a medio escribir) y avisa UNA vez cuando uno llega a cero con la app
 // abierta: si ya estaba a cero al abrirla, no suena.
+/** @type {Map<string, import('../types').ClockState>} */
 const seenClock = new Map() // round.id → último estado visto
 
+/** @param {number} now */
 export function tick (now) {
   // Quien mira ve correr el cronómetro del torneo que llegó, pero no le suena ni le deja
   // la pantalla encendida: eso es del organizador.
@@ -1300,23 +1506,25 @@ export function tick (now) {
       toast(t('timeUp', { n: i + 1 }))
     }
     const el = $('matchesPage').querySelector(`[data-clock="${CSS.escape(r.id)}"]`)
-    if (!el) return
+    if (!(el instanceof HTMLElement)) return
     if (el.dataset.state !== c.state) {
       el.outerHTML = clockHtml(tour, r)
       return
     }
-    const time = el.querySelector('.clock-time')
+    const time = find(el, '.clock-time')
     const text = clockText(c)
     if (time.textContent !== text) time.textContent = text
   })
   if (!watching) keepAwake(running)
 }
 
+/** @param {TournamentUi} options */
 export function initTournamentViews (options) {
   ui = options
   $('matchesPage').addEventListener('click', onMatchesClick)
   $('matchesPage').addEventListener('input', e => {
-    if (e.target.matches('input.score')) onScoreInput(e.target)
+    const target = e.target
+    if (target instanceof HTMLInputElement && target.matches('input.score')) onScoreInput(target)
   })
   $('tablePage').addEventListener('click', onTableClick)
   $('setupPage').addEventListener('click', onSetupClick)
@@ -1333,6 +1541,7 @@ export function initTournamentViews (options) {
   $('modalRules').addEventListener('click', e => { if (e.target === $('modalRules')) closeRules() })
   $('setupPage').addEventListener('submit', e => {
     e.preventDefault()
+    if (!(e.target instanceof HTMLFormElement)) throw new Error('submit from something that is not a form')
     onAdd(e.target)
   })
 }

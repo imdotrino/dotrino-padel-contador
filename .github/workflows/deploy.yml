@@ -27,6 +27,7 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm install
       # Las pruebas del motor del torneo van antes del build: nada roto llega a publicarse.
+      - run: npm run type-check
       - run: npm test
       - run: npm run build
       - uses: actions/configure-pages@v5

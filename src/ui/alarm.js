@@ -4,6 +4,7 @@
 import { t } from '../i18n.js'
 import { toast } from './dialog.js'
 
+/** @type {AudioContext | null} */
 let audio = null
 
 // El navegador solo deja sonar audio que arrancó un gesto: se prepara al pulsar
@@ -32,12 +33,14 @@ export function ring () {
   }
 }
 
+/** @type {WakeLockSentinel | null} */
 let lock = null
 let wanted = false
 let requesting = false
 let warned = false
 
 // Se llama en cada tic con «¿hay algún cronómetro corriendo?»: solo actúa al cambiar.
+/** @param {boolean} on */
 export function keepAwake (on) {
   if (on === wanted) return
   wanted = on
@@ -65,6 +68,7 @@ async function sync () {
 }
 
 // Una vez por sesión: sin la pantalla encendida el aviso puede no sonar, y eso se dice.
+/** @param {unknown} e */
 function warn (e) {
   console.error('[padel] wake lock:', e)
   if (warned) return

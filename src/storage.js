@@ -9,8 +9,10 @@
 import { Store } from '@dotrino/store'
 import { getIdentity } from './services/identity.js'
 
+/** @type {Promise<import('@dotrino/store').Store> | null} */
 let connecting = null
 
+/** El almacén del usuario, atado a su perfil. */
 export function openStore () {
   if (!connecting) {
     // Atado al PERFIL (respaldo en la bóveda, sin mezclar cuentas). Hasta 2026-09-30 conectaba
@@ -27,6 +29,11 @@ export function openStore () {
   return connecting
 }
 
+/**
+ * Los documentos de un hilo. Cada entrada lleva el suyo en `doc`; si falta, se para.
+ * @param {string} thread
+ * @returns {Promise<unknown[]>} lo que se guardó con `putDoc` (cada hilo sabe qué forma tiene)
+ */
 export async function listDocs (thread) {
   const store = await openStore()
   const entries = await store.listThread(thread)
@@ -36,11 +43,21 @@ export async function listDocs (thread) {
   })
 }
 
+/**
+ * Guarda (o reemplaza) el documento `id` del hilo.
+ * @param {string} thread
+ * @param {string} id
+ * @param {unknown} doc
+ */
 export async function putDoc (thread, id, doc) {
   const store = await openStore()
   await store.appendMessage(thread, { id, ts: Date.now(), doc })
 }
 
+/**
+ * @param {string} thread
+ * @param {string} id
+ */
 export async function removeDoc (thread, id) {
   const store = await openStore()
   await store.removeMessage(thread, id)

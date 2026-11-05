@@ -2,13 +2,13 @@ import '@dotrino/theme/theme.css'
 import './style.css'
 // Barra superior estándar (§5): marca + volver + idioma + perfil + moneda. Va antes de
 // leer el idioma: al registrarse lo resuelve y lo deja en <html lang>.
-import '@dotrino/topbar'
+import { DotrinoTopbar } from '@dotrino/topbar'
 // Botón «Instalar» PWA unificado (§3): importar registra <dotrino-install>.
 import '@dotrino/install'
 // Modal de compartir del ecosistema (enlace + QR hecho en el aparato): el enlace para mirar.
-import '@dotrino/share'
+import { DotrinoShare } from '@dotrino/share'
 import { createBackNav, getBackNav } from '@dotrino/nav'
-import { $ } from './dom.js'
+import { $, find, reason } from './dom.js'
 import { initLang, getLang, setLang, t, applyStatic } from './i18n.js'
 import { initDialog, toast } from './ui/dialog.js'
 import * as scoreboard from './scoreboard.js'
@@ -19,6 +19,8 @@ import { migrateTournament } from './tournament/engine.js'
 import { getIdentity } from './services/identity.js'
 import { getReputation } from './services/reputation.js'
 
+/** @typedef {import('./types').Watching} Watching */
+
 initLang()
 
 // Un fallo que nadie ve se convierte en un «no funciona» sin pista: se enseña.
@@ -26,8 +28,8 @@ window.addEventListener('error', e => toast(t('unexpectedError', { reason: e.mes
 window.addEventListener('unhandledrejection', e =>
   toast(t('unexpectedError', { reason: e.reason?.message || String(e.reason) }), 'error'))
 
-const topbar = document.querySelector('dotrino-topbar')
-const install = topbar.querySelector('dotrino-install')
+const topbar = find(document, 'dotrino-topbar', DotrinoTopbar)
+const install = find(topbar, 'dotrino-install')
 
 // ¿Se abrió un enlace para mirar un torneo ajeno (`#watch=…`)? Entonces la app es solo
 // eso: Partidos y Tabla de ese torneo, en solo lectura; Marcador y Torneo, deshabilitados.
@@ -36,7 +38,7 @@ let watchBad = false
 try {
   watchRef = live.watchRefFromHash()
 } catch (e) {
-  if (e.code !== 'bad-ref') throw e
+  if (/** @type {{ code?: string }} */ (e)?.code !== 'bad-ref') throw e
   watchBad = true
 }
 const viewer = Boolean(watchRef) || watchBad
@@ -51,18 +53,21 @@ const TAB_KEY = 'padel.tab'
 const nav = getBackNav() || createBackNav()
 // El marcador es la portada; las pestañas del torneo son una capa sobre él, así que
 // «volver» (botón físico, gesto, chevron) regresa al marcador.
+/** @type {import('@dotrino/nav').BackLayerHandle | null} */
 let tabLayer = null
+/** @type {string | null} */
 let currentTab = null
 
 function readTab () {
   try {
     const v = sessionStorage.getItem(TAB_KEY)
-    return TABS.includes(v) ? v : 'score'
+    return v !== null && TABS.includes(v) ? v : 'score'
   } catch {
     return 'score' // sin sessionStorage (modo privado): la pestaña por defecto
   }
 }
 
+/** @param {string} name */
 function setTab (name) {
   if (!TABS.includes(name)) throw new Error(`unknown tab: ${name}`)
   currentTab = name
@@ -107,11 +112,14 @@ scoreboard.initScoreboard({
   linkedClock: tournament.clockForLink
 })
 $('btnRules').addEventListener('click', () => tournament.openRules())
-const shareModal = $('shareModal')
+const shareModal = $('shareModal', DotrinoShare)
 shareModal.addEventListener('cc-share-close', () => { shareModal.open = false })
+/** @param {string} url @param {string} name */
 function openShare (url, name) {
   shareModal.setAttribute('lang', getLang())
-  shareModal.heading = t('liveShareHeading')
+  // Atributo y no propiedad: <dotrino-share> no tiene `heading` como propiedad, y asignarla
+  // dejaba el título por defecto («Compartir») en vez del de la emisión.
+  shareModal.setAttribute('heading', t('liveShareHeading'))
   shareModal.text = t('liveShareText', { name })
   shareModal.url = url
   shareModal.open = true
@@ -120,7 +128,7 @@ function openShare (url, name) {
 tournament.initTournamentViews({
   goTab: setTab,
   linkedMatchId: scoreboard.linkedMatchId,
-  playMatch: async link => { if (await scoreboard.playLinked(link)) setTab('score') },
+  playMatch: async (/** @type {import('./types').MatchLink} */ link) => { if (await scoreboard.playLinked(link)) setTab('score') },
   openShare,
   // Salir de mirar: la misma dirección sin el enlace, y la app normal.
   leaveWatch: () => {
@@ -130,25 +138,27 @@ tournament.initTournamentViews({
 })
 
 if (viewer) {
+  /** @type {Watching} */
   const watching = { state: null, status: watchBad ? 'bad-link' : 'connecting', reason: null }
   tournament.setWatching(watching)
-  for (const tab of ['score', 'setup', 'rules']) $('tab-' + tab).disabled = true
-  $('btnRules').disabled = true
+  for (const tab of ['score', 'setup', 'rules']) $('tab-' + tab, HTMLButtonElement).disabled = true
+  $('btnRules', HTMLButtonElement).disabled = true
   setTab('matches')
   if (watchRef) {
     live.watch(watchRef).then(broadcast => {
       // Lo que llega se migra como lo que se carga del almacén: el organizador puede tener
       // una versión anterior de la app.
+      /** @param {import('./types').StoredTournament | null} state */
       const received = state => (state ? migrateTournament(structuredClone(state)) : null)
       watching.state = received(broadcast.state)
       watching.status = broadcast.status
       broadcast.on('state', state => { watching.state = received(state); tournament.renderAll() })
-      broadcast.on('status', ({ status, reason }) => { watching.status = status; watching.reason = reason; tournament.renderAll() })
+      broadcast.on('status', (/** @type {{ status: string, reason?: string | null }} */ ev) => { watching.status = ev.status; watching.reason = ev.reason ?? null; tournament.renderAll() })
       tournament.renderAll()
     }).catch(e => {
       console.error('[padel] could not watch the tournament:', e)
       watching.status = 'error'
-      watching.reason = e.message
+      watching.reason = reason(e)
       tournament.renderAll()
     })
   }
@@ -186,8 +196,10 @@ topbar.addEventListener('dotrino-lang', e => {
 })
 
 // Capa de «volver» por modal (se abren y cierran con la clase `open`).
+/** @param {string} id */
 function bindModal (id) {
   const el = $(id)
+  /** @type {import('@dotrino/nav').BackLayerHandle | null} */
   let handle = null
   const sync = () => {
     const open = el.classList.contains('open')

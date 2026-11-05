@@ -2,9 +2,12 @@
 import { $ } from '../dom.js'
 import { t } from '../i18n.js'
 
+/** @type {((value: boolean) => void) | null} */
 let resolver = null
-let toastTimer = null
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let toastTimer
 
+/** @param {boolean} value */
 function settle (value) {
   const r = resolver
   resolver = null
@@ -22,6 +25,11 @@ export function initDialog () {
   }).observe($('modalDialog'), { attributes: true, attributeFilter: ['class'] })
 }
 
+/**
+ * Una confirmación propia. Resuelve true si se acepta.
+ * @param {{ title: string, text?: string, ok: string, cancel?: string, danger?: boolean }} opts
+ * @returns {Promise<boolean>}
+ */
 export function ask ({ title, text = '', ok, cancel = t('cancel'), danger = false }) {
   if (resolver) settle(false)
   $('dialogTitle').textContent = title
@@ -34,6 +42,10 @@ export function ask ({ title, text = '', ok, cancel = t('cancel'), danger = fals
   return new Promise(resolve => { resolver = resolve })
 }
 
+/**
+ * @param {string} message
+ * @param {'info' | 'error'} [kind]
+ */
 export function toast (message, kind = 'info') {
   const el = $('toast')
   el.textContent = message
