@@ -9,7 +9,8 @@
       "pwa",
       "ios",
       "android"
-    ]
+    ],
+    "site": "padel"
   },
   "scripts": {
     "dev": "vite",
