@@ -11,8 +11,10 @@ final class ScoreboardUITests: XCTestCase {
         let right = app.descendants(matching: .any).matching(identifier: "team-right").firstMatch
         XCTAssertTrue(left.waitForExistence(timeout: 10))
         // Arranca de cero aunque otra pasada haya dejado un partido a medias.
-        for _ in 0..<3 { left.tap() }
-        right.tap()
+        // A tap on the panel's points wins the point (the panel's centre can land on its − / + buttons).
+        let leftPoints = app.staticTexts["points-left"], rightPoints = app.staticTexts["points-right"]
+        for _ in 0..<3 { leftPoints.tap() }
+        rightPoints.tap()
         XCTAssertEqual(app.staticTexts["points-left"].label, "40")
         XCTAssertEqual(app.staticTexts["points-right"].label, "15")
 
@@ -21,7 +23,9 @@ final class ScoreboardUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["points-left"].label, "40", "changing language keeps the match")
 
         app.buttons["+ NUEVO"].tap()
-        app.alerts.buttons["Empezar partido nuevo"].tap()
+        let ok = app.buttons["Empezar partido nuevo"].firstMatch
+        XCTAssertTrue(ok.waitForExistence(timeout: 5))
+        ok.tap()
         XCTAssertEqual(app.staticTexts["points-left"].label, "0")
 
         app.buttons["results-btn"].tap()
