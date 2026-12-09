@@ -277,6 +277,9 @@ private struct TeamPanel: View {
         .contentShape(Rectangle())
         // Tocar el panel (fuera de los botones y del nombre) es ganar el punto.
         .onTapGesture { model.play(side) }
+        // A container: without it the panel's id goes down to every child and hides theirs
+        // (points-left, the buttons), for VoiceOver and for the UI tests.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("team-\(side.rawValue)")
     }
 
