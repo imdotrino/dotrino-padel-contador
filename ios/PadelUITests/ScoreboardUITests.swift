@@ -6,8 +6,9 @@ final class ScoreboardUITests: XCTestCase {
     func testPlayChangeLanguageSaveAndListResult() {
         let app = XCUIApplication()
         app.launch()
-        let left = app.otherElements["team-left"].exists ? app.otherElements["team-left"] : app.descendants(matching: .any)["team-left"]
-        let right = app.descendants(matching: .any)["team-right"]
+        // The panel and the view inside it carry the same id: the first one is the panel.
+        let left = app.descendants(matching: .any).matching(identifier: "team-left").firstMatch
+        let right = app.descendants(matching: .any).matching(identifier: "team-right").firstMatch
         XCTAssertTrue(left.waitForExistence(timeout: 10))
         // Arranca de cero aunque otra pasada haya dejado un partido a medias.
         for _ in 0..<3 { left.tap() }
