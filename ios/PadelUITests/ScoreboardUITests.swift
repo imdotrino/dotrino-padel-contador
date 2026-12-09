@@ -26,7 +26,10 @@ final class ScoreboardUITests: XCTestCase {
         let ok = app.buttons["Empezar partido nuevo"].firstMatch
         XCTAssertTrue(ok.waitForExistence(timeout: 5))
         ok.tap()
-        XCTAssertEqual(app.staticTexts["points-left"].label, "0")
+        let zero = expectation(for: NSPredicate(format: "label == '0'"), evaluatedWith: app.staticTexts["points-left"])
+        if XCTWaiter().wait(for: [zero], timeout: 5) != .completed {
+            XCTFail("the new match did not start; on screen: \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
+        }
 
         app.buttons["results-btn"].tap()
         XCTAssertTrue(app.buttons["Borrar"].firstMatch.waitForExistence(timeout: 5))
