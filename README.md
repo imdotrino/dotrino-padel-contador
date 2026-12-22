@@ -46,7 +46,8 @@ Padel tiene tres versiones en este repo (CONVENCIONES §16): la PWA en la raíz,
 | Android | 0.1.0 | marcador, torneos, reglas y compartir en vivo |
 | iOS | 0.1.0 | marcador, torneos, reglas y compartir en vivo |
 
-Lo que todavía no tienen de la PWA: el **botón de perfil** en la barra (§6.1) y **mirar** un
+Lo que todavía no tienen de la PWA: en iOS, el **botón de perfil** en la barra (§6.1) y el tema
+claro/oscuro del ecosistema; en las dos, **mirar** un
 torneo dentro de la app (un enlace `#watch=` se abre en el navegador, en la PWA). Por eso el
 número sigue en 0.1.0: la regla (§16.3) es que diga con qué PWA están a la par.
 

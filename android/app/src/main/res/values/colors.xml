@@ -1,16 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Los colores de la PWA (src/style.css :root). -->
+<!-- El tema del ecosistema (@dotrino/theme), claro; el oscuro en values-night. Los de la
+     cancha y el rojo de borrar son del marcador y no cambian con el tema (src/style.css). -->
 <resources>
-    <color name="padel_bg">#111827</color>
-    <color name="padel_surface">#1F2937</color>
-    <color name="padel_surface2">#273244</color>
-    <color name="padel_border">#374151</color>
-    <color name="padel_text">#F3F4F6</color>
-    <color name="padel_muted">#9CA3AF</color>
-    <color name="padel_accent">#F59E0B</color>
-    <color name="padel_on_accent">#111827</color>
+    <color name="padel_bg">#F7FAFC</color>
+    <color name="padel_surface">#FFFFFF</color>
+    <color name="padel_surface2">#F1F4F6</color>
+    <color name="padel_border">#E3E9ED</color>
+    <color name="padel_text">#181C1E</color>
+    <color name="padel_muted">#3F484E</color>
+    <color name="padel_accent">#00658C</color>
+    <color name="padel_on_accent">#FFFFFF</color>
     <color name="padel_danger">#B91C1C</color>
     <color name="padel_win">#FDE047</color>
     <color name="padel_left">#15803D</color>
     <color name="padel_right">#7C3AED</color>
+    <color name="padel_court_text">#F7FAFC</color>
+    <color name="padel_on_win">#181C1E</color>
+
+    <!-- La barra y las hojas de dotrino-native usan estos nombres: la app les pone su tema. -->
+    <color name="dotrino_bg">#F7FAFC</color>
+    <color name="dotrino_card">#FFFFFF</color>
+    <color name="dotrino_fg">#181C1E</color>
+    <color name="dotrino_muted">#3F484E</color>
+    <color name="dotrino_accent">#00658C</color>
+
+    <bool name="padel_light_bars">true</bool>
 </resources>

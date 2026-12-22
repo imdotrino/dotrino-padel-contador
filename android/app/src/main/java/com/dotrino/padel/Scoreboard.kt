@@ -124,7 +124,7 @@ class Scoreboard(private val a: Activity, private val repo: Repo, private val ho
         gravity = Gravity.CENTER
         setTextSize(TypedValue.COMPLEX_UNIT_SP, if (big) 26f else 18f)
         setTypeface(typeface, Typeface.BOLD)
-        setTextColor(a.col(R.color.padel_text))
+        setTextColor(a.col(R.color.padel_court_text))
         background = rounded(0x33FFFFFF, a.px(100), a.px(1), 0x55FFFFFF)
         setOnClickListener { onClick() }
     }
@@ -133,9 +133,9 @@ class Scoreboard(private val a: Activity, private val repo: Repo, private val ho
         val size = if (big) 44 else 36
         val minus = circle("−", false) { update(match.adjust(config, side, kind, -1)) }
         val plus = circle("+", false) { update(match.adjust(config, side, kind, +1)) }
-        val value = a.label("0", if (big) 28f else 20f, a.col(R.color.padel_text), bold = true)
+        val value = a.label("0", if (big) 28f else 20f, a.col(R.color.padel_court_text), bold = true)
         val total = a.label("", 14f, 0xAAFFFFFF.toInt())
-        val text = a.label((if (kind == Match.Kind.s) "sets" else "games").uppercase(), if (big) 15f else 12f, a.col(R.color.padel_text), bold = true)
+        val text = a.label((if (kind == Match.Kind.s) "sets" else "games").uppercase(), if (big) 15f else 12f, a.col(R.color.padel_court_text), bold = true)
         val root = LinearLayout(a).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -153,7 +153,7 @@ class Scoreboard(private val a: Activity, private val repo: Repo, private val ho
         val name = EditText(a).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(a.col(R.color.padel_text))
+            setTextColor(a.col(R.color.padel_court_text))
             setHintTextColor(0xCCFFFFFF.toInt())
             gravity = Gravity.CENTER
             background = null
@@ -169,7 +169,7 @@ class Scoreboard(private val a: Activity, private val repo: Repo, private val ho
             }
             setOnFocusChangeListener { v, has -> if (!has) finishName(v as EditText) }
         }
-        val pencil = a.label("✎", 16f, a.col(R.color.padel_text)).apply {
+        val pencil = a.label("✎", 16f, a.col(R.color.padel_court_text)).apply {
             setPadding(a.px(8), a.px(4), a.px(8), a.px(4))
             contentDescription = t("editName")
             setOnClickListener { editName(name) }
@@ -182,7 +182,7 @@ class Scoreboard(private val a: Activity, private val repo: Repo, private val ho
         }
         val sets = meta(side, Match.Kind.s, big = true)
         val games = meta(side, Match.Kind.g, big = false)
-        val points = a.label("0", 96f, a.col(R.color.padel_text), bold = true).apply { gravity = Gravity.CENTER; includeFontPadding = false; tag = "points-$side" }
+        val points = a.label("0", 96f, a.col(R.color.padel_court_text), bold = true).apply { gravity = Gravity.CENTER; includeFontPadding = false; tag = "points-$side" }
         val pointMinus = circle("−", true) { update(match.adjustPoint(config, side, -1)) }
         val pointPlus = circle("+", true) { update(match.adjustPoint(config, side, +1)) }
         val adj = LinearLayout(a).apply {
@@ -191,8 +191,8 @@ class Scoreboard(private val a: Activity, private val repo: Repo, private val ho
             addView(pointMinus, LinearLayout.LayoutParams(a.px(56), a.px(56)).apply { marginEnd = a.px(22) })
             addView(pointPlus, LinearLayout.LayoutParams(a.px(56), a.px(56)))
         }
-        val serve = a.label("", 16f, a.col(R.color.padel_text), bold = true).apply { gravity = Gravity.CENTER; letterSpacing = 0.08f }
-        val tie = a.label("TIE-BREAK", 13f, a.col(R.color.padel_on_accent), bold = true).apply {
+        val serve = a.label("", 16f, a.col(R.color.padel_court_text), bold = true).apply { gravity = Gravity.CENTER; letterSpacing = 0.08f }
+        val tie = a.label("TIE-BREAK", 13f, a.col(R.color.padel_on_win), bold = true).apply {
             background = rounded(a.col(R.color.padel_win), a.px(6))
             setPadding(a.px(8), a.px(3), a.px(8), a.px(3))
         }
@@ -391,7 +391,7 @@ class Scoreboard(private val a: Activity, private val repo: Repo, private val ho
             val s = match.now[side]
             val pt = match.point(side)
             p.points.text = pt.text
-            p.points.setTextColor(a.col(if (pt.ad) R.color.padel_win else R.color.padel_text))
+            p.points.setTextColor(a.col(if (pt.ad) R.color.padel_win else R.color.padel_court_text))
             p.sets.root.visibility = if (match.showSets(config)) View.VISIBLE else View.GONE
             paintMeta(p.sets, s.s, if (l != null || config.sets == 1) 0 else config.sets)
             paintMeta(p.games, s.g, 0)

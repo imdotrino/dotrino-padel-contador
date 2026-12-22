@@ -3,4 +3,5 @@
      lo que el sistema lee antes de abrir la app. -->
 <resources>
     <string name="app_name">Padel</string>
+    <string name="theme_toggle">Switch between light and dark</string>
 </resources>

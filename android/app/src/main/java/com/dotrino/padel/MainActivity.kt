@@ -2,8 +2,19 @@ package com.dotrino.padel
 
 import android.app.Activity
 import android.app.Dialog
+import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.util.Log
+import com.dotrino.sdk.IdentityClient
+import com.dotrino.sdk.PhoneIdentity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
@@ -63,6 +74,9 @@ class MainActivity : Activity(), TournamentController.Ui, Host {
     private val main = Handler(Looper.getMainLooper())
     private val seenClock = mutableMapOf<String, String>()
     private lateinit var live: LiveShare
+    private lateinit var topbarSlot: FrameLayout
+    private var profile: DotrinoTopbar.Profile? = null
+    private val scope = MainScope()
 
     override fun attachBaseContext(base: Context) = super.attachBaseContext(DotrinoLocale.wrap(base))
 
@@ -86,6 +100,7 @@ class MainActivity : Activity(), TournamentController.Ui, Host {
         tab = savedInstanceState?.getString(TAB_KEY)?.takeIf { it in TABS } ?: "score"
         setContentView(layout())
         setTab(tab)
+        loadProfile()
         tours.load { rerender(); scoreboard.render(); live.resume(tours.active()) }
         tick()
     }
@@ -103,6 +118,7 @@ class MainActivity : Activity(), TournamentController.Ui, Host {
 
     override fun onDestroy() {
         live.close()
+        scope.cancel()
         main.removeCallbacksAndMessages(null)
         scoreboard.dispose()
         super.onDestroy()
@@ -120,7 +136,8 @@ class MainActivity : Activity(), TournamentController.Ui, Host {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(col(R.color.padel_bg))
         fitsSystemWindows = true
-        addView(topbar())
+        topbarSlot = FrameLayout(this@MainActivity).apply { addView(topbar()) }
+        addView(topbarSlot)
         addView(tabs())
         tabPage = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(px(16), px(16), px(16), px(16)) }
         tabScroll = ScrollView(this@MainActivity).apply { addView(tabPage); isFillViewport = true }
@@ -143,8 +160,42 @@ class MainActivity : Activity(), TournamentController.Ui, Host {
             actions = listOf(
                 action(t("rulesBtn").uppercase(), "rules-btn") { openRules(null) },
                 action(t("results").uppercase(), "results-btn") { scoreboard.openResults() },
+                themeButton(),
             ),
+            profile = profile,
         ) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dotrino.com/"))) }.view
+    }
+
+    /** Claro u oscuro: sigue al sistema hasta que se toca; lo elegido lo guarda el sistema. */
+    private fun themeButton(): TextView {
+        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        return label(if (dark) "☀" else "☾", 18f, col(R.color.padel_muted), bold = true).apply {
+            setPadding(px(10), px(8), px(10), px(8))
+            tag = "theme-toggle"
+            contentDescription = getString(R.string.theme_toggle)
+            setOnClickListener {
+                getSystemService(UiModeManager::class.java)
+                    .setApplicationNightMode(if (dark) UiModeManager.MODE_NIGHT_NO else UiModeManager.MODE_NIGHT_YES)
+            }
+        }
+    }
+
+    /** El avatar del perfil activo en la barra. Sin la app de identidad queda la silueta. */
+    private fun loadProfile() {
+        if (!IdentityClient.isInstalled(this)) return
+        scope.launch {
+            val identity = PhoneIdentity(this@MainActivity)
+            try {
+                profile = withContext(Dispatchers.IO) { identity.profile() }.topbar()
+                topbarSlot.removeAllViews()
+                topbarSlot.addView(topbar())
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w("padel", "could not read the profile for the top bar", e)
+            } finally {
+                identity.close()
+            }
+        }
     }
 
     private fun tabs(): View = LinearLayout(this).apply {

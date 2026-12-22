@@ -46,7 +46,7 @@ fun Context.button(text: String, filled: Boolean = false, danger: Boolean = fals
         filled -> col(R.color.padel_accent)
         else -> col(R.color.padel_surface2)
     }
-    setTextColor(if (filled) col(R.color.padel_on_accent) else col(R.color.padel_text))
+    setTextColor(col(when { danger -> R.color.padel_court_text; filled -> R.color.padel_on_accent; else -> R.color.padel_text }))
     background = rounded(bg, px(10))
     setPadding(px(16), px(10), px(16), px(10))
     setOnClickListener { onClick() }

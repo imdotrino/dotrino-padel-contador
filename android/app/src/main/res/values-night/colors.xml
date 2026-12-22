@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- El tema oscuro del ecosistema (@dotrino/theme). -->
+<resources>
+    <color name="padel_bg">#0F1416</color>
+    <color name="padel_surface">#1C2022</color>
+    <color name="padel_surface2">#262A2D</color>
+    <color name="padel_border">#262A2D</color>
+    <color name="padel_text">#DFE3E6</color>
+    <color name="padel_muted">#BFC8CF</color>
+    <color name="padel_accent">#81CFFF</color>
+    <color name="padel_on_accent">#003549</color>
+
+    <color name="dotrino_bg">#0F1416</color>
+    <color name="dotrino_card">#1C2022</color>
+    <color name="dotrino_fg">#DFE3E6</color>
+    <color name="dotrino_muted">#BFC8CF</color>
+    <color name="dotrino_accent">#81CFFF</color>
+
+    <bool name="padel_light_bars">false</bool>
+</resources>
